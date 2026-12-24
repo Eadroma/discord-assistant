@@ -24,11 +24,11 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
                     ▼                      ▼                      ▼
              DM au propriétaire     API GitHub (lecture)   Google Calendar (lecture)
 ```
-1. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services.
-2. `Bot.start()` : pour chaque module, abonne ses `events`, planifie ses `tasks` via `Scheduler`, appelle `start()`, puis connecte le client. `Bot.stop()` fait l'inverse (SIGTERM/SIGINT).
+1. `src/index.ts` (point d'entrée, compilé en `dist/index.js`) crée le logger et appelle `main()`. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services (hors `ConsoleLogger` dans `index.ts`, pour journaliser un échec de démarrage).
+2. `Bot.start()` : abonne une seule fois chaque événement Discord écouté par au moins un module (`ready` d'un module = événement discord.js `clientReady`), planifie les `tasks` de chaque module via `Scheduler` (nom `module:tâche`), appelle `start()` sur chaque module, puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token }` ; `client` est l'interface `BotClient` (`on`, `once`, `login`, `destroy`) que `Client` satisfait.
 3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
 4. Les fonctions de mise en forme sont pures (`src/format/*.ts`) et testées sans réseau.
-5. Une erreur dans un module (gestionnaire d'événement ou tâche) est journalisée avec le nom du module ; les autres modules continuent.
+5. Une erreur dans un module (gestionnaire d'événement, tâche, `start()` ou `stop()`) est journalisée avec le nom du module et celui de l'événement ou de la tâche ; les autres modules continuent. Le `Logger` n'accepte qu'un message et un contexte plat de scalaires (jamais d'objet Discord).
 
 Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
 
@@ -44,7 +44,7 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier mess
 | GitHub | `fetch` natif | — | 2 appels REST, pas besoin d'Octokit |
 | Google Agenda | `@googleapis/calendar` + `google-auth-library` | dernière stable | client officiel, léger (pas `googleapis` complet) |
 | Tests | Vitest | dernière stable | comme le portfolio |
-| Lint / format | ESLint + Prettier | — | `--max-warnings 0` |
+| Lint / format | ESLint + typescript-eslint (`strictTypeChecked`) + Prettier | — | `--max-warnings 0`, `no-floating-promises`, `explicit-member-accessibility` |
 | CI | GitHub Actions | — | lint, tests, build, sans aucun secret |
 | Hébergement | Oracle Cloud Always Free, France South | VM.Standard.A1.Flex (repli E2.1.Micro) | connexion Gateway permanente |
 | Service | systemd | — | redémarrage auto, journald, pas de pm2 |
@@ -54,12 +54,13 @@ Règle de choix : existant → bibliothèque standard → dépendance déjà ins
 ## 4. Architecture et arborescence
 ```
 src/
+  index.ts                   # point d'entrée (dist/index.js) : logger, main(), code de sortie 1 si échec
   main.ts                    # racine de composition : config → services → bot.register(...) → bot.start()
-  config.ts                  # classe/fonction de chargement : sections typées par module, validation
+  config.ts                  # loadConfig(env, logger) : sections typées par module (undefined = désactivé), validation
   core/
     Bot.ts                   # classe Bot : client, register(), start(), stop(), répartition, isolation des erreurs
     Module.ts                # interface Module + types ModuleEvents, ScheduledTask
-    Logger.ts                # interface Logger + ConsoleLogger (stdout/stderr → journald)
+    Logger.ts                # interface Logger (info, warn, error, child) + ConsoleLogger (stdout/stderr → journald)
   services/
     OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
@@ -70,8 +71,9 @@ src/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
-  format/                    # fonctions pures de mise en forme
-test/doubles/                # FakeMessenger, FakeScheduler, InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
+  format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères)
+test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
+test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler ; à venir : InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
 deploy/
   discord-assistant.service  # unité systemd
 ```
@@ -79,7 +81,7 @@ Contrat d'un module :
 ```ts
 export interface Module {
   readonly name: string;
-  readonly events?: Partial<{ messageCreate: (m: Message) => Promise<void>; ready: () => Promise<void> }>;
+  readonly events?: Partial<ModuleEvents>;      // { messageCreate(m: Message), ready() }, chacun → Promise<void>
   readonly tasks?: readonly ScheduledTask[];   // { name, cron, run(): Promise<void> }
   start?(): Promise<void>;
   stop?(): Promise<void>;
@@ -100,10 +102,10 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 | But | Commande |
 |---|---|
 | Installer | `npm ci` |
-| Lancer en local | `cp .env.example .env` puis `npm run dev` |
+| Lancer en local | `cp .env.example .env` puis `npm run dev` (build, puis `node --env-file=.env dist/index.js`) |
 | Tests | `npm test` |
 | Lint + format | `npm run lint && npm run format:check` |
-| Build | `npm run build` (sortie `dist/`) |
+| Build | `npm run build` (`tsconfig.build.json`, sortie `dist/`) ; `tsconfig.json` type-vérifie aussi `test/` (lancé par `npm run lint`) |
 | Production | `node dist/index.js` via systemd |
 
 ## 7. Définition de prêt / de fini
@@ -120,7 +122,8 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 - Contenu des messages de contact (nom, e-mail, téléphone) : transféré en DM au propriétaire uniquement, jamais journalisé ni stocké.
 
 ## 9 bis. CI
-GitHub Actions sur chaque PR et sur `main` : `npm ci`, `format:check`, `lint`, `test`, `build`. Aucun secret. `permissions: contents: read`.
+GitHub Actions sur chaque PR et sur `main` : `npm ci`, `format:check`, `lint`, `test`, `build`. Node 22. Aucun secret. `permissions: contents: read`, actions épinglées par SHA, `persist-credentials: false`.
+Prettier ignore les `*.md` (tableaux alignés à la main).
 
 ## 10. Pièges connus
 - Intent **Message Content** : privilégié, à activer par le propriétaire sur le portail Discord, sinon `message.content` est vide.
