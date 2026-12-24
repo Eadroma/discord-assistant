@@ -27,6 +27,8 @@ export class Bot {
   private readonly logger: Logger;
   private readonly token: string;
   private readonly modules: Module[] = [];
+  /** Modules dont start() a réussi : seuls eux reçoivent événements et tâches, et sont arrêtés. */
+  private readonly active: Module[] = [];
   private readonly jobs: ScheduledJob[] = [];
   private state: BotState = 'idle';
 
@@ -49,45 +51,32 @@ export class Bot {
     if (this.state !== 'idle') throw new Error('Bot déjà démarré');
     this.state = 'started';
 
+    // Chaque module démarre d'abord : s'il échoue, il est désactivé (ni tâches, ni événements, ni stop()).
+    for (const module of this.modules) {
+      try {
+        await module.start?.();
+      } catch (error) {
+        this.logger.error(`module ${module.name} désactivé`, {
+          module: module.name,
+          error: describeError(error),
+        });
+        continue;
+      }
+      this.scheduleTasks(module);
+      this.active.push(module);
+    }
+
     if (this.listening('messageCreate')) {
       this.client.on('messageCreate', (message) => {
         void this.dispatch('messageCreate', (events) => events.messageCreate?.(message));
       });
     }
     this.client.once('clientReady', () => {
-      this.logger.info('prêt', { modules: this.modules.length });
+      this.logger.info('prêt', { modules: this.active.length });
       void this.dispatch('ready', (events) => events.ready?.());
     });
 
-    for (const module of this.modules) {
-      for (const task of module.tasks ?? []) {
-        const job = this.scheduler.schedule(`${module.name}:${task.name}`, task.cron, async () => {
-          try {
-            await task.run();
-          } catch (error) {
-            this.logger.error('échec de la tâche', {
-              module: module.name,
-              task: task.name,
-              error: describeError(error),
-            });
-          }
-        });
-        this.jobs.push(job);
-      }
-    }
-
-    for (const module of this.modules) {
-      try {
-        await module.start?.();
-      } catch (error) {
-        this.logger.error('échec du démarrage du module', {
-          module: module.name,
-          error: describeError(error),
-        });
-      }
-    }
-
-    this.logger.info('connexion à Discord', { modules: this.modules.length });
+    this.logger.info('connexion à Discord', { modules: this.active.length });
     await this.client.login(this.token);
   }
 
@@ -102,7 +91,7 @@ export class Bot {
         this.logger.error("échec de l'arrêt d'une tâche", { error: describeError(error) });
       }
     }
-    for (const module of [...this.modules].reverse()) {
+    for (const module of [...this.active].reverse()) {
       try {
         await module.stop?.();
       } catch (error) {
@@ -116,8 +105,25 @@ export class Bot {
     this.logger.info('arrêté');
   }
 
+  private scheduleTasks(module: Module): void {
+    for (const task of module.tasks ?? []) {
+      const job = this.scheduler.schedule(`${module.name}:${task.name}`, task.cron, async () => {
+        try {
+          await task.run();
+        } catch (error) {
+          this.logger.error('échec de la tâche', {
+            module: module.name,
+            task: task.name,
+            error: describeError(error),
+          });
+        }
+      });
+      this.jobs.push(job);
+    }
+  }
+
   private listening(event: ModuleEventName): boolean {
-    return this.modules.some((m) => m.events?.[event] !== undefined);
+    return this.active.some((m) => m.events?.[event] !== undefined);
   }
 
   /** Appelle le gestionnaire de chaque module en parallèle ; une erreur est journalisée et isolée. */
@@ -126,7 +132,7 @@ export class Bot {
     call: (events: NonNullable<Module['events']>) => Promise<void> | undefined,
   ): Promise<void> {
     await Promise.all(
-      this.modules.map(async (module) => {
+      this.active.map(async (module) => {
         if (module.events?.[event] === undefined) return;
         try {
           await call(module.events);

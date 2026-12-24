@@ -193,6 +193,46 @@ describe('Bot', () => {
     expect(logger.byLevel('error')[0]?.context).toMatchObject({ module: 'b' });
   });
 
+  it('désactive un module dont start() échoue : ni événements, ni tâches, ni stop()', async () => {
+    const { client, scheduler, logger, bot } = setup();
+    const received: string[] = [];
+    let stopped = false;
+    bot.register({
+      name: 'cassé',
+      events: {
+        messageCreate: (message: Message) => {
+          received.push(`cassé:${message.id}`);
+          return Promise.resolve();
+        },
+      },
+      tasks: [{ name: 'quotidien', cron: '0 21 * * *', run: () => Promise.resolve() }],
+      start: () => Promise.reject(new Error('init')),
+      stop: () => {
+        stopped = true;
+        return Promise.resolve();
+      },
+    });
+    bot.register({
+      ...recorder('sain', received),
+      tasks: [{ name: 'matin', cron: '30 7 * * *', run: () => Promise.resolve() }],
+    });
+    await bot.start();
+
+    client.emitMessage(fakeMessage({ id: '5' }));
+    await flush();
+
+    expect(received).toEqual(['sain:5']);
+    expect(scheduler.jobs.map((j) => j.name)).toEqual(['sain:matin']);
+    expect(logger.byLevel('error')[0]).toMatchObject({
+      message: 'module cassé désactivé',
+      context: { module: 'cassé', error: 'Error: init' },
+    });
+    expect(client.calls.at(-1)).toBe('login');
+
+    await bot.stop();
+    expect(stopped).toBe(false);
+  });
+
   it('refuse un nom de module en double', () => {
     const { bot } = setup();
     bot.register({ name: 'contact' });
