@@ -7,6 +7,7 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
  * Découpe `text` en morceaux d'au plus `limit` unités UTF-16 (la mesure de `String.length`).
  * Coupe de préférence au dernier retour à la ligne, sinon au dernier espace (le séparateur est
  * retiré), sinon à la dernière limite de graphème : un emoji n'est jamais coupé en deux.
+ * Les morceaux vides ou faits seulement d'espaces sont écartés (Discord les refuse, code 50006).
  */
 export function splitMessage(text: string, limit: number = DISCORD_MESSAGE_LIMIT): string[] {
   if (!Number.isInteger(limit) || limit < 2) throw new RangeError('limit doit être un entier ≥ 2');
@@ -25,8 +26,8 @@ export function splitMessage(text: string, limit: number = DISCORD_MESSAGE_LIMIT
       rest = rest.slice(end);
     }
   }
-  if (rest.length > 0) chunks.push(rest);
-  return chunks;
+  chunks.push(rest);
+  return chunks.filter((chunk) => chunk.trim() !== '');
 }
 
 /** Plus grande limite de graphème ≤ `limit` ; à défaut (graphème géant), limite de point de code. */

@@ -36,9 +36,11 @@ describe('DiscordOwnerMessenger', () => {
     expect(sent.map((m) => m.content.length)).toEqual([2000, 2000, 500]);
   });
 
-  it("n'envoie rien pour un texte vide", async () => {
+  it("n'envoie rien pour un texte vide ou fait d'espaces", async () => {
     const { client, fetched } = fakeClient();
-    await new DiscordOwnerMessenger({ client, ownerUserId: OWNER_ID }).send('');
+    const messenger = new DiscordOwnerMessenger({ client, ownerUserId: OWNER_ID });
+    await messenger.send('');
+    await messenger.send('  \n ');
     expect(fetched).toEqual([]);
   });
 });

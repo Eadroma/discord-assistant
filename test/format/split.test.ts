@@ -47,6 +47,17 @@ describe('splitMessage', () => {
     expect(chunks).toEqual(['a'.repeat(1995), family + 'b']);
   });
 
+  it('texte terminé par des retours à la ligne : aucun morceau vide', () => {
+    expect(splitMessage('a'.repeat(10) + '\n\n', 10)).toEqual(['a'.repeat(10)]);
+    expect(splitMessage('a'.repeat(10) + '\n\n\n\n', 10)).toEqual(['a'.repeat(10)]);
+  });
+
+  it('espaces seuls : rien à envoyer', () => {
+    expect(splitMessage('   ')).toEqual([]);
+    expect(splitMessage(' \n\t\n ')).toEqual([]);
+    expect(splitMessage(' '.repeat(4500))).toEqual([]);
+  });
+
   it('respecte une limite personnalisée', () => {
     expect(splitMessage('aa bb cc', 5)).toEqual(['aa bb', 'cc']);
   });
