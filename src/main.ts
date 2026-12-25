@@ -1,10 +1,23 @@
 import { Client, GatewayIntentBits } from 'discord.js';
-import { loadConfig, type Env } from './config.js';
+import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
 import { ContactNotifier } from './modules/ContactNotifier.js';
 import { DiscordOwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
+
+/**
+ * Intents Discord du client : le strict nécessaire pour les modules actifs. Guilds toujours ;
+ * GuildMessages et MessageContent (privilégié, donne le texte de tous les salons visibles)
+ * seulement si le module contact est configuré.
+ */
+export function intentsFor(config: Pick<Config, 'contact'>): GatewayIntentBits[] {
+  const intents = [GatewayIntentBits.Guilds];
+  if (config.contact) {
+    intents.push(GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent);
+  }
+  return intents;
+}
 
 /**
  * Racine de composition : config → services → Bot → modules → start().
@@ -14,12 +27,7 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   const config = loadConfig(env, logger.child('config'));
 
   const client = new Client({
-    // Le strict nécessaire : serveurs, messages des salons, et leur contenu (intent privilégié).
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-    ],
+    intents: intentsFor(config),
     allowedMentions: { parse: [] },
   });
   const scheduler = new CronScheduler({
