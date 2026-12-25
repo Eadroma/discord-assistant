@@ -7,7 +7,8 @@
 # En cas d'échec à n'importe quelle étape (pull, npm ci, build, redémarrage, ou service qui ne
 # tient pas 15 s), le script revient au commit d'avant (git reset --hard), réinstalle et
 # recompile cette version, redémarre le service s'il l'avait déjà redémarré, puis sort avec
-# un code non nul.
+# un code non nul. Il refuse de partir si des fichiers suivis sont modifiés (le reset les effacerait).
+# Un build en échec n'écrit rien dans dist/ (noEmitOnError dans tsconfig.build.json).
 set -Eeuo pipefail
 
 readonly SERVICE=discord-assistant

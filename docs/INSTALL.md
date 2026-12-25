@@ -24,12 +24,13 @@ Les trois modules sont facultatifs : un module dont les variables sont vides est
 
 ### 1.1 Créer l'application et le bot
 1. Ouvre <https://discord.com/developers/applications> et clique **New Application**. Donne-lui un nom.
-2. Onglet **Bot** :
+2. Onglet **Installation** (à confirmer par DevOps) : **Install Link** sur **None**, et décoche **User Install** (seul **Guild Install** reste coché). Enregistre.
+3. Onglet **Bot** :
    - **Reset Token**, puis copie le jeton dans ton gestionnaire de mots de passe. Il ne sera plus affiché. C'est `DISCORD_TOKEN`.
    - Désactive **Public Bot** : personne d'autre que toi ne pourra l'inviter.
    - Laisse **Requires OAuth2 Code Grant** désactivé.
-   - **Privileged Gateway Intents** : active **Message Content Intent** seulement. Laisse Presence et Server Members désactivés. Sans Message Content, le bot reçoit des messages vides.
-3. Clique **Save Changes**.
+   - **Privileged Gateway Intents** : active **Message Content Intent** seulement si tu utilises le relais du formulaire de contact (sans lui, le bot reçoit des messages vides). Les récaps GitHub et agenda n'en ont pas besoin. Laisse Presence et Server Members désactivés.
+4. Clique **Save Changes**.
 
 ### 1.2 Inviter le bot
 1. Onglet **OAuth2**, section **OAuth2 URL Generator** :
@@ -302,6 +303,8 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | `module désactivé : configuration incomplète` | une variable du module est vide (le journal la nomme) |
 | Le DM n'arrive pas | le bot ne partage pas de serveur avec toi, ou tes messages privés sont fermés aux membres du serveur (étape 1.2) |
 | Message transféré vide | Message Content Intent non activé (étape 1.1) |
+| Oracle : « Out of capacity » à la création de l'instance A1 | capacité ARM épuisée dans la région : réessaie plus tard, ou prends VM.Standard.E2.1.Micro (étape 5) |
+| Google : la création de la clé JSON est refusée (« Service account key creation is disabled ») | une organisation Google Cloud applique la règle `iam.disableServiceAccountKeyCreation` : crée le projet sans organisation (compte personnel), ou demande à l'administrateur une exception pour ce projet |
 | Rien n'est transféré | mauvais `CONTACT_CHANNEL_ID` ou `CONTACT_WEBHOOK_ID`, ou le bot ne voit pas le salon (étape 1.3) |
 | Récap GitHub en erreur 401 | jeton GitHub expiré ou supprimé (étape 3) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
