@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  escapeMarkdown,
   formatGitHubRecap,
   formatGitHubUnavailable,
   NO_GITHUB_ACTIVITY,
 } from '../../src/format/github.js';
+import { escapeMarkdown } from '../../src/format/markdown.js';
 import { splitMessage } from '../../src/format/split.js';
 import type { GitHubEvent } from '../../src/services/GitHubClient.js';
 
