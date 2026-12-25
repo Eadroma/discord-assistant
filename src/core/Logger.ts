@@ -69,8 +69,30 @@ export class ConsoleLogger implements Logger {
   }
 }
 
-/** Décrit une erreur inconnue en une chaîne courte (nom et message), sans l'objet lui-même. */
+/**
+ * Décrit une erreur inconnue en une chaîne courte : son nom, suivi de son code s'il existe
+ * (`TypeError`, `Error [ECONNRESET]`). Jamais le message ni l'objet : le message d'une erreur
+ * réseau ou d'API peut citer la requête, ses en-têtes ou un jeton. Une valeur qui n'est pas une
+ * `Error` (chaîne comprise) donne `erreur non standard`, avec son code s'il existe. Un code n'est
+ * gardé que s'il est court et sans espace (voir `errorCode`).
+ */
 export function describeError(error: unknown): string {
-  if (error instanceof Error) return `${error.name}: ${error.message}`;
-  return typeof error === 'string' ? error : 'erreur non standard';
+  const name = error instanceof Error ? error.name : 'erreur non standard';
+  const code = errorCode(error);
+  return code === undefined ? name : `${name} [${code}]`;
+}
+
+/** Forme d'un code journalisable : court, sans espace ni retour à la ligne. */
+const SAFE_CODE = /^[A-Za-z0-9_.-]{1,40}$/;
+
+/**
+ * Code d'une erreur (`DiscordAPIError.code`, `errno` Node, nom de variable d'une `ConfigError`…),
+ * s'il est un nombre ou une chaîne de forme {@link SAFE_CODE}. Sinon ignoré.
+ */
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  const { code } = error;
+  if (typeof code !== 'number' && typeof code !== 'string') return undefined;
+  const text = String(code);
+  return SAFE_CODE.test(text) ? text : undefined;
 }
