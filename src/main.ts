@@ -3,7 +3,7 @@ import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
 import { ContactNotifier } from './modules/ContactNotifier.js';
-import { DiscordOwnerMessenger } from './services/OwnerMessenger.js';
+import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
 
 /**
@@ -17,6 +17,21 @@ export function intentsFor(config: Pick<Config, 'contact'>): GatewayIntentBits[]
     intents.push(GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent);
   }
   return intents;
+}
+
+/** Module contact si sa section de config existe, sinon `undefined` (module non enregistré). */
+export function contactModule(
+  config: Pick<Config, 'contact' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+): ContactNotifier | undefined {
+  if (!config.contact) return undefined;
+  return new ContactNotifier({
+    messenger,
+    config: config.contact,
+    timezone: config.timezone,
+    logger: logger.child('contact'),
+  });
 }
 
 /**
@@ -45,16 +60,8 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   //   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
   //   if (config.github) bot.register(new GitHubRecap({ config: config.github, messenger, ... }));
   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
-  if (config.contact) {
-    bot.register(
-      new ContactNotifier({
-        messenger,
-        config: config.contact,
-        timezone: config.timezone,
-        logger: logger.child('contact'),
-      }),
-    );
-  }
+  const contact = contactModule(config, messenger, logger);
+  if (contact) bot.register(contact);
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {

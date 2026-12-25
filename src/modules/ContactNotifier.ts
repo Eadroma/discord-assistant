@@ -28,6 +28,7 @@ export class ContactNotifier implements Module {
   private readonly timezone: string;
   private readonly logger: Logger;
   private warnedEmpty = false;
+  private warnedUnexpectedWebhook = false;
 
   public constructor(deps: ContactNotifierDeps) {
     this.messenger = deps.messenger;
@@ -38,7 +39,7 @@ export class ContactNotifier implements Module {
 
   /**
    * Transfère `message` s'il vient du webhook attendu dans le salon de contact ; ignore tout autre
-   * message sans rien journaliser. Renvoie `true` si le DM est parti. Une erreur d'envoi est
+   * message (un autre webhook dans ce salon : un seul avertissement, avec l'id du message). Renvoie `true` si le DM est parti. Une erreur d'envoi est
    * journalisée (id et code) et n'est pas relancée.
    */
   public async relay(message: Message): Promise<boolean> {
@@ -70,7 +71,15 @@ export class ContactNotifier implements Module {
   private accepts(message: Message): boolean {
     if (message.channelId !== this.config.channelId) return false;
     if (message.author.id === message.client.user.id) return false;
-    return message.webhookId === this.config.webhookId;
+    if (message.webhookId === this.config.webhookId) return true;
+    if (message.webhookId !== null && !this.warnedUnexpectedWebhook) {
+      // Une seule fois, et ni le contenu ni l'id du webhook reçu.
+      this.warnedUnexpectedWebhook = true;
+      this.logger.warn("message d'un webhook inattendu dans le salon de contact", {
+        messageId: message.id,
+      });
+    }
+    return false;
   }
 }
 
