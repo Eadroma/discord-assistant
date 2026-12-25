@@ -98,11 +98,12 @@ Le bot lit l'agenda avec un compte de service, en lecture seule, sans écran de 
 
 1. Ouvre <https://console.cloud.google.com/>, crée un projet (par exemple `discord-assistant`).
 2. **API et services**, **Bibliothèque**, cherche **Google Calendar API**, **Activer**.
-3. **IAM et administration**, **Comptes de service**, **Créer un compte de service**. Nom : `discord-assistant`. N'accorde **aucun rôle** au projet (étapes facultatives : passe-les).
-4. Ouvre le compte de service, onglet **Clés**, **Ajouter une clé**, **Créer une clé**, **JSON**. Le fichier se télécharge : c'est un secret. Ne le mets ni dans le dépôt, ni dans un nuage, ni en pièce jointe. Il ira sur le serveur à l'étape 7.
+3. **IAM et administration**, **Comptes de service**, **Créer un compte de service**. Nom : `discord-assistant`. N'accorde **aucun rôle IAM** sur le projet (étapes facultatives : passe-les). Le compte n'a besoin d'aucun droit Google Cloud : il ne lit que l'agenda que tu lui partages à l'étape 6.
+4. Ouvre le compte de service, onglet **Clés**, **Ajouter une clé**, **Créer une clé**, **JSON**. Le fichier se télécharge : c'est un secret. Ne le mets ni dans le dépôt, ni dans un nuage, ni en pièce jointe. Il ira sur le serveur à l'étape 7, hors du dépôt, dans `/etc/discord-assistant/google-sa.json`, en mode 600, propriétaire `discord-assistant` (l'utilisateur du service).
 5. Note l'e-mail du compte de service, de la forme `discord-assistant@<projet>.iam.gserviceaccount.com`.
-6. Google Agenda, **Paramètres**, choisis l'agenda à résumer, **Partager avec des personnes en particulier**, **Ajouter des personnes** : l'e-mail du compte de service, droit **Voir tous les détails des événements**. Pas plus.
+6. Google Agenda, **Paramètres**, choisis l'agenda à résumer, **Partager avec des personnes en particulier**, **Ajouter des personnes** : l'e-mail du compte de service, droit **Voir tous les détails des événements**. Pas plus : surtout pas **Apporter des modifications aux événements** ni **Apporter des modifications et gérer le partage**. Le bot n'a besoin que de lire.
 7. Dans les mêmes paramètres, section **Intégrer l'agenda**, copie l'**ID de l'agenda**. C'est `GOOGLE_CALENDAR_ID`.
+8. Conseillé : **Paramètres**, **Général**, **Paramètres des événements**, **Ajouter des invitations à mon agenda** : choisis **Uniquement si je connais l'expéditeur** (ou **Quand je réponds à l'invitation par e-mail**). Sinon, n'importe qui peut placer un événement dans ton agenda en t'envoyant une invitation, et son titre arrive dans ton récap du matin.
 
 Si la clé fuit : onglet **Clés** du compte de service, supprime-la, crée-en une autre.
 
