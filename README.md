@@ -79,7 +79,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `GOOGLE_APPLICATION_CREDENTIALS` | agenda | | Path to the service account's JSON key file. **Secret.** |
 | `AGENDA_CRON` | — | `30 7 * * *` | When the agenda is sent (cron, in `TZ`). |
 
-A feature whose variables are all empty is skipped silently; a partly filled one is skipped with a warning naming the missing variables. An invalid value (a malformed id or cron expression, for example) stops the bot at startup with a message naming the variable, never its value.
+A feature whose variables are all empty is skipped with an info line; a partly filled one is skipped with a warning naming the missing variables. An invalid value (a malformed id or cron expression, for example) stops the bot at startup with a message naming the variable, never its value.
 
 ## Run it locally
 
