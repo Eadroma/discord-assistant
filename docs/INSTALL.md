@@ -1,0 +1,308 @@
+# Guide d'installation
+
+> Brouillon. Auteur de référence : DevOps.
+> Ce guide liste, dans l'ordre, ce que seul le propriétaire du bot peut faire : comptes, jetons, serveur.
+> Toutes les valeurs montrées sont factices (`100000000000000001`, `<ip-du-serveur>`, `<compte>`…). Remplace-les par les tiennes **sur le serveur uniquement**, jamais dans le dépôt, un ticket ou une capture d'écran partagée.
+
+Durée : environ une heure. Il te faut un compte Discord, un compte GitHub, un compte Google et un compte Oracle Cloud.
+
+Où va chaque secret :
+
+| Valeur | Secret ? | Où elle finit |
+|---|---|---|
+| Jeton du bot Discord | oui | `/etc/discord-assistant/env` (`DISCORD_TOKEN`) |
+| Ton id utilisateur, id du salon, id du webhook | non (mais personnels) | `/etc/discord-assistant/env` |
+| URL complète du webhook | **oui** (elle contient le jeton du webhook) | nulle part : on n'en garde que l'id |
+| Jeton GitHub | oui | `/etc/discord-assistant/env` (`GITHUB_TOKEN`) |
+| Clé JSON du compte de service Google | oui | `/etc/discord-assistant/google-sa.json` |
+
+Les trois modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3 ou 4 si tu ne veux pas le récap GitHub ou l'agenda.
+
+---
+
+## 1. Portail Discord : application, bot, invitation
+
+### 1.1 Créer l'application et le bot
+1. Ouvre <https://discord.com/developers/applications> et clique **New Application**. Donne-lui un nom.
+2. Onglet **Bot** :
+   - **Reset Token**, puis copie le jeton dans ton gestionnaire de mots de passe. Il ne sera plus affiché. C'est `DISCORD_TOKEN`.
+   - Désactive **Public Bot** : personne d'autre que toi ne pourra l'inviter.
+   - Laisse **Requires OAuth2 Code Grant** désactivé.
+   - **Privileged Gateway Intents** : active **Message Content Intent** seulement. Laisse Presence et Server Members désactivés. Sans Message Content, le bot reçoit des messages vides.
+3. Clique **Save Changes**.
+
+### 1.2 Inviter le bot
+1. Onglet **OAuth2**, section **OAuth2 URL Generator** :
+   - **Scopes** : coche `bot` uniquement.
+   - **Bot Permissions** : coche **View Channels** et **Read Message History**, rien d'autre (pas Send Messages : le bot n'écrit qu'en message privé).
+2. Ouvre l'URL générée, choisis le serveur où arrivent les messages du formulaire de contact, valide.
+
+Le bot ne peut t'écrire en privé que s'il partage un serveur avec toi, et si tu acceptes les messages privés des membres de ce serveur (clic droit sur le serveur, **Paramètres de confidentialité**, **Messages privés**).
+
+### 1.3 Limiter le bot au seul salon de contact
+L'intent Message Content donne au bot le texte de **tous** les salons qu'il peut voir. Il ne doit voir que le salon de contact.
+
+Le plus simple : un serveur dédié, où il n'y a que toi, le bot et le salon de contact. Sinon, sur un serveur existant :
+
+1. **Paramètres du serveur**, **Rôles**, ouvre le rôle du bot (il porte son nom) : décoche **Voir les salons** et **Voir les anciens messages**. Le bot n'a plus aucun droit de lecture au niveau du serveur.
+2. Le bot hérite quand même des droits de `@everyone`. Si `@everyone` peut voir les salons (cas par défaut), refuse **Voir les salons** au rôle du bot sur chaque catégorie et chaque salon autre que celui de contact (**Modifier la catégorie** ou **Modifier le salon**, **Permissions**, ajoute le rôle du bot, croix rouge sur **Voir les salons**).
+3. Sur le salon de contact : **Modifier le salon**, **Permissions**, ajoute le rôle du bot, autorise (coche verte) **Voir les salons** et **Voir les anciens messages**. Rien d'autre.
+4. Vérifie : **Paramètres du serveur**, **Rôles**, rôle du bot, **Voir le serveur en tant que rôle**. Seul le salon de contact doit apparaître. Refais cette vérification chaque fois que tu crées un salon.
+
+---
+
+## 2. Récupérer les ids Discord
+
+1. Active le mode développeur : **Paramètres utilisateur**, **Avancés**, **Mode développeur**.
+2. Ton id : clic droit sur ton nom (dans la liste des membres ou sur ton avatar), **Copier l'identifiant utilisateur**. C'est `OWNER_USER_ID` (17 à 20 chiffres).
+3. Le salon : clic droit sur le salon de contact, **Copier l'identifiant du salon**. C'est `CONTACT_CHANNEL_ID`.
+4. Le webhook du formulaire de contact : **Modifier le salon** (salon de contact), **Intégrations**, **Webhooks**, ouvre le webhook utilisé par le portfolio, **Copier l'URL du webhook**. L'URL a la forme :
+
+   ```
+   https://discord.com/api/webhooks/100000000000000003/xxxxxxxxxxxxxxxxxxxxxxxx
+   ```
+
+   L'id est le nombre juste après `/webhooks/` (ici `100000000000000003`). C'est `CONTACT_WEBHOOK_ID`. Ce qui suit est le **jeton du webhook** : quiconque l'a peut poster dans ton salon. Ne colle jamais l'URL entière ailleurs que dans un éditeur local, garde seulement l'id, puis vide le presse-papiers.
+
+   Le bot ne relaie que les messages de ce webhook : ce qu'un autre membre ou un autre webhook écrit dans le salon n'est pas transféré.
+
+---
+
+## 3. Jeton GitHub (récap GitHub, facultatif)
+
+Un jeton dédié au bot, en lecture seule, qui expire.
+
+1. GitHub, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
+2. **Token name** : par exemple `discord-assistant`. **Description** : « récap quotidien, lecture seule ».
+3. **Expiration** : choisis une date (par exemple 90 jours) et note-la dans ton agenda. À l'expiration, le récap échoue (le journal l'indique) : crée un nouveau jeton et remplace `GITHUB_TOKEN` (étape 7), puis `sudo systemctl restart discord-assistant`.
+4. **Resource owner** : ton compte.
+5. **Repository access** : **All repositories**, ou **Only select repositories** si tu veux limiter le récap à certains dépôts. (**Public repositories** suffit si le récap ne doit montrer que l'activité publique.)
+6. **Permissions**, toutes en **Read-only**, aucune en écriture :
+
+   | Permission | Type | Pourquoi |
+   |---|---|---|
+   | Metadata | dépôt | obligatoire, ajoutée d'office par GitHub |
+   | Contents | dépôt | comparer des commits (`/repos/{owner}/{repo}/compare/...`) |
+   | Pull requests | dépôt | lire les pull requests |
+   | Events | compte | facultatif : seulement pour voir aussi tes événements privés |
+
+7. **Generate token**, copie-le dans ton gestionnaire de mots de passe. C'est `GITHUB_TOKEN`. Ton nom de compte GitHub est `GITHUB_USERNAME`.
+
+Si le jeton fuit : **Fine-grained tokens**, ouvre-le, **Delete**, puis crée-en un autre.
+
+---
+
+## 4. Google Cloud : compte de service et agenda (récap agenda, facultatif)
+
+Le bot lit l'agenda avec un compte de service, en lecture seule, sans écran de consentement ni expiration.
+
+1. Ouvre <https://console.cloud.google.com/>, crée un projet (par exemple `discord-assistant`).
+2. **API et services**, **Bibliothèque**, cherche **Google Calendar API**, **Activer**.
+3. **IAM et administration**, **Comptes de service**, **Créer un compte de service**. Nom : `discord-assistant`. N'accorde **aucun rôle** au projet (étapes facultatives : passe-les).
+4. Ouvre le compte de service, onglet **Clés**, **Ajouter une clé**, **Créer une clé**, **JSON**. Le fichier se télécharge : c'est un secret. Ne le mets ni dans le dépôt, ni dans un nuage, ni en pièce jointe. Il ira sur le serveur à l'étape 7.
+5. Note l'e-mail du compte de service, de la forme `discord-assistant@<projet>.iam.gserviceaccount.com`.
+6. Google Agenda, **Paramètres**, choisis l'agenda à résumer, **Partager avec des personnes en particulier**, **Ajouter des personnes** : l'e-mail du compte de service, droit **Voir tous les détails des événements**. Pas plus.
+7. Dans les mêmes paramètres, section **Intégrer l'agenda**, copie l'**ID de l'agenda**. C'est `GOOGLE_CALENDAR_ID`.
+
+Si la clé fuit : onglet **Clés** du compte de service, supprime-la, crée-en une autre.
+
+---
+
+## 5. Oracle Cloud : la machine virtuelle
+
+1. Crée un compte Oracle Cloud (Always Free), région **France South (Marseille)**.
+2. **Compute**, **Instances**, **Create instance** :
+   - **Image** : Canonical Ubuntu 24.04 (version **aarch64** pour l'A1).
+   - **Shape** : **VM.Standard.A1.Flex** (Ampere, ARM), 1 OCPU et 6 Go suffisent largement.
+   - **SSH keys** : colle ta clé publique (`~/.ssh/id_ed25519.pub`). N'utilise pas de mot de passe.
+   - Réseau : le VCN par défaut. Garde l'adresse IP publique : elle sert seulement à SSH.
+3. Si Oracle répond **Out of capacity** (fréquent pour l'A1 à Marseille) : réessaie plus tard, ou prends **VM.Standard.E2.1.Micro** (AMD, 1 Go, toujours gratuite) avec l'image Ubuntu 24.04 **x86_64**. 1 Go suffit au bot ; ajoute seulement un peu de swap pour la compilation (étape 6.1).
+4. **Aucun port entrant à part SSH (22)**. Le bot n'ouvre aucun port : il se connecte vers Discord, GitHub et Google. Vérifie dans **Networking**, **Virtual cloud networks**, ton VCN, **Security Lists** : une seule règle d'entrée, TCP 22. N'en ajoute pas. Tu peux même restreindre sa source à ton adresse IP.
+
+---
+
+## 6. Préparer le serveur
+
+Connecte-toi : `ssh ubuntu@<ip-du-serveur>`. Les commandes ci-dessous se lancent en tant que `ubuntu` (l'utilisateur d'administration créé par Oracle), avec `sudo` quand il le faut.
+
+### 6.1 Système
+```sh
+sudo apt-get update && sudo apt-get -y upgrade
+sudo apt-get install -y git unattended-upgrades
+```
+
+Sur E2.1.Micro seulement (1 Go de mémoire), ajoute 1 Go de swap pour `npm ci` et la compilation :
+```sh
+sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+### 6.2 Node.js 22
+Depuis le dépôt NodeSource (installe `/usr/bin/node`, le chemin attendu par le service) :
+```sh
+curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/nodesource_setup.sh
+less /tmp/nodesource_setup.sh      # relis-le avant de le lancer
+sudo bash /tmp/nodesource_setup.sh
+sudo apt-get install -y nodejs
+node -v                            # v22.x
+```
+
+### 6.3 Utilisateur du service
+Un utilisateur système dédié, sans shell, sans dossier personnel, sans `sudo` :
+```sh
+sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
+  --shell /usr/sbin/nologin discord-assistant
+```
+
+### 6.4 Déployer le code
+Le code appartient à `ubuntu`, pas à `discord-assistant` : le service peut le lire, pas le modifier.
+```sh
+sudo install -d -o ubuntu -g ubuntu -m 755 /opt/discord-assistant
+```
+
+Tant que le dépôt est **privé**, clone-le avec une clé de déploiement en lecture seule :
+```sh
+ssh-keygen -t ed25519 -N '' -C discord-assistant-deploy -f ~/.ssh/discord-assistant-deploy
+cat ~/.ssh/discord-assistant-deploy.pub
+```
+Sur GitHub : dépôt, **Settings**, **Deploy keys**, **Add deploy key**, colle la clé publique, **laisse « Allow write access » décoché**. Puis :
+```sh
+cat >> ~/.ssh/config <<'EOF'
+Host github-discord-assistant
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/discord-assistant-deploy
+  IdentitiesOnly yes
+EOF
+git clone github-discord-assistant:<compte>/discord-assistant.git /opt/discord-assistant
+```
+Quand le dépôt sera **public**, plus besoin de clé : `git clone https://github.com/<compte>/discord-assistant.git /opt/discord-assistant`.
+
+Puis compile :
+```sh
+cd /opt/discord-assistant
+npm ci --no-audit --no-fund
+npm run build
+```
+
+---
+
+## 7. Secrets : `/etc/discord-assistant/env` et `google-sa.json`
+
+Le dossier est lisible par le groupe du service, chaque fichier est en mode 600, propriétaire `discord-assistant`.
+
+```sh
+sudo install -d -m 750 -o root -g discord-assistant /etc/discord-assistant
+sudo install -m 600 -o discord-assistant -g discord-assistant /dev/null /etc/discord-assistant/env
+sudoedit /etc/discord-assistant/env
+```
+
+Contenu (une variable par ligne, `NOM=valeur`, sans `export` ni espaces autour de `=` ; la liste à jour est dans `.env.example`) :
+
+```sh
+# Obligatoires
+DISCORD_TOKEN=remplacer-par-le-jeton-du-bot
+OWNER_USER_ID=100000000000000001
+
+# Général
+TZ=Europe/Paris
+STATE_DIR=/var/lib/discord-assistant
+
+# Module contact (vide = désactivé)
+CONTACT_CHANNEL_ID=100000000000000002
+CONTACT_WEBHOOK_ID=100000000000000003
+
+# Module récap GitHub (vide = désactivé)
+GITHUB_USERNAME=<compte>
+GITHUB_TOKEN=remplacer-par-le-jeton-github
+GITHUB_RECAP_CRON=0 21 * * *
+
+# Module agenda (vide = désactivé)
+GOOGLE_CALENDAR_ID=<id-de-l-agenda>
+GOOGLE_APPLICATION_CREDENTIALS=/etc/discord-assistant/google-sa.json
+AGENDA_CRON=30 7 * * *
+```
+
+Clé Google : depuis **ton ordinateur**, envoie le fichier dans le dossier de `ubuntu`, puis installe-le et efface la copie :
+```sh
+# sur ton ordinateur
+scp ~/Téléchargements/<projet>-xxxxxxxx.json ubuntu@<ip-du-serveur>:google-sa.json
+# sur le serveur
+sudo install -m 600 -o discord-assistant -g discord-assistant ~/google-sa.json /etc/discord-assistant/google-sa.json
+shred -u ~/google-sa.json
+```
+Supprime aussi le fichier téléchargé sur ton ordinateur (ou range-le dans ton gestionnaire de mots de passe).
+
+Vérifie :
+```sh
+sudo ls -la /etc/discord-assistant
+# drwxr-x--- root              discord-assistant  .
+# -rw------- discord-assistant discord-assistant  env
+# -rw------- discord-assistant discord-assistant  google-sa.json
+```
+
+---
+
+## 8. Activer le service et lire les journaux
+
+### 8.1 Limiter la taille du journal
+Les journaux restent dans journald. Pour qu'ils ne remplissent pas le disque :
+```sh
+sudo install -d /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=200M\n' | sudo tee /etc/systemd/journald.conf.d/discord-assistant.conf
+sudo systemctl restart systemd-journald
+```
+
+### 8.2 Installer et démarrer
+```sh
+sudo install -m 644 /opt/discord-assistant/deploy/discord-assistant.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now discord-assistant
+systemctl status discord-assistant
+```
+
+Le service tourne sous `discord-assistant`, sans droits root. Il ne peut écrire que dans `/var/lib/discord-assistant` (créé par systemd, mode 700), redémarre seul 10 secondes après un arrêt, et démarre au boot. `systemd-analyze security discord-assistant` affiche son niveau de confinement.
+
+### 8.3 Lire les journaux
+```sh
+journalctl -u discord-assistant -f            # en direct
+journalctl -u discord-assistant -n 100        # les 100 dernières lignes
+journalctl -u discord-assistant --since today
+```
+
+Au démarrage, le journal indique les modules actifs ou désactivés (avec les variables manquantes), puis la connexion. Il ne contient jamais le contenu des messages ni les secrets.
+
+Teste : envoie un message par le formulaire du portfolio, il doit arriver en message privé en quelques secondes. Redémarre la machine (`sudo reboot`) une fois pour vérifier que le bot repart seul.
+
+---
+
+## Mettre à jour
+
+```sh
+/opt/discord-assistant/deploy/update.sh
+```
+
+En tant que `ubuntu` (pas root). Le script fait `git pull --ff-only`, `npm ci`, `npm run build`, redémarre le service et vérifie qu'il tourne. Il s'arrête à la première erreur. Si l'unité systemd a changé, réinstalle-la (étape 8.2, `install` puis `daemon-reload`) avant de relancer le service.
+
+Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restart discord-assistant`.
+
+## Dépannage
+
+| Symptôme | Cause probable |
+|---|---|
+| `Variable d'environnement manquante : …` puis redémarrages en boucle | variable obligatoire absente de `/etc/discord-assistant/env` |
+| `module désactivé : configuration incomplète` | une variable du module est vide (le journal la nomme) |
+| Le DM n'arrive pas | le bot ne partage pas de serveur avec toi, ou tes messages privés sont fermés aux membres du serveur (étape 1.2) |
+| Message transféré vide | Message Content Intent non activé (étape 1.1) |
+| Rien n'est transféré | mauvais `CONTACT_CHANNEL_ID` ou `CONTACT_WEBHOOK_ID`, ou le bot ne voit pas le salon (étape 1.3) |
+| Récap GitHub en erreur 401 | jeton GitHub expiré ou supprimé (étape 3) |
+| Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
+| `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
+
+## En cas de fuite d'un secret
+Révoque-le d'abord, remplace-le ensuite dans `/etc/discord-assistant/env`, puis `sudo systemctl restart discord-assistant` :
+- jeton Discord : portail, onglet **Bot**, **Reset Token** ;
+- URL du webhook : supprime le webhook et crée-en un autre (son id change : mets à jour `CONTACT_WEBHOOK_ID` et le portfolio) ;
+- jeton GitHub : supprime-le (étape 3) ;
+- clé Google : supprime-la dans la console (étape 4).
