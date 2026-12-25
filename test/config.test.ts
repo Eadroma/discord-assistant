@@ -34,6 +34,7 @@ describe('loadConfig', () => {
       TZ: 'UTC',
       STATE_DIR: '/var/lib/fake',
       CONTACT_CHANNEL_ID: '200000000000000002',
+      CONTACT_WEBHOOK_ID: '300000000000000003',
       GITHUB_USERNAME: 'fake-user',
       GITHUB_TOKEN: 'fake-github-token',
       GOOGLE_CALENDAR_ID: 'fake-calendar-id',
@@ -41,7 +42,10 @@ describe('loadConfig', () => {
     });
     expect(config.timezone).toBe('UTC');
     expect(config.stateDir).toBe('/var/lib/fake');
-    expect(config.contact).toEqual({ channelId: '200000000000000002' });
+    expect(config.contact).toEqual({
+      channelId: '200000000000000002',
+      webhookId: '300000000000000003',
+    });
     expect(config.github).toEqual({
       username: 'fake-user',
       token: 'fake-github-token',
@@ -80,7 +84,12 @@ describe('loadConfig', () => {
     'refuse le snowflake invalide %s',
     (id) => {
       expect(() => load({ ...BASE, OWNER_USER_ID: id })).toThrow(ConfigError);
-      expect(() => load({ ...BASE, CONTACT_CHANNEL_ID: id })).toThrow('CONTACT_CHANNEL_ID');
+      expect(() =>
+        load({ ...BASE, CONTACT_CHANNEL_ID: id, CONTACT_WEBHOOK_ID: '300000000000000003' }),
+      ).toThrow('CONTACT_CHANNEL_ID');
+      expect(() =>
+        load({ ...BASE, CONTACT_CHANNEL_ID: '200000000000000002', CONTACT_WEBHOOK_ID: id }),
+      ).toThrow('CONTACT_WEBHOOK_ID');
     },
   );
 
@@ -128,6 +137,14 @@ describe('loadConfig', () => {
     expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
       { module: 'github', missing: 'GITHUB_TOKEN' },
       { module: 'calendar', missing: 'GOOGLE_CALENDAR_ID' },
+    ]);
+  });
+
+  it('désactive le module contact sans id de webhook, avec un avertissement', () => {
+    const { config, logger } = load({ ...BASE, CONTACT_CHANNEL_ID: '200000000000000002' });
+    expect(config.contact).toBeUndefined();
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { module: 'contact', missing: 'CONTACT_WEBHOOK_ID' },
     ]);
   });
 

@@ -2,6 +2,8 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import { loadConfig, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
+import { ContactNotifier } from './modules/ContactNotifier.js';
+import { DiscordOwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
 
 /**
@@ -34,7 +36,17 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   // Modules : une ligne par fonctionnalité active, par exemple
   //   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
   //   if (config.github) bot.register(new GitHubRecap({ config: config.github, messenger, ... }));
-  // (aucun module pour l'instant)
+  const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
+  if (config.contact) {
+    bot.register(
+      new ContactNotifier({
+        messenger,
+        config: config.contact,
+        timezone: config.timezone,
+        logger: logger.child('contact'),
+      }),
+    );
+  }
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {
