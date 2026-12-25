@@ -126,6 +126,22 @@ describe('bornes du jour', () => {
     expect(Date.parse(timeMax) - Date.parse(timeMin)).toBe(25 * 3600 * 1000);
   });
 
+  it('un fuseau qui saute minuit ouvre le jour au changement d’heure', () => {
+    // 00:00 → 01:00 : minuit n'existe pas, le jour commence à 01:00 locale.
+    expect(dayBounds('2026-09-06', 'America/Santiago').timeMin).toBe('2026-09-06T04:00:00.000Z');
+    expect(dayBounds('2026-03-08', 'America/Havana').timeMin).toBe('2026-03-08T05:00:00.000Z');
+    // La veille se termine au même instant.
+    expect(dayBounds('2026-09-05', 'America/Santiago').timeMax).toBe('2026-09-06T04:00:00.000Z');
+  });
+
+  it('un fuseau qui recule à minuit ouvre le jour au second passage à minuit', () => {
+    // 2026-04-05 à Santiago : 00:00 (UTC−3) → 23:00 la veille (UTC−4).
+    expect(dayBounds('2026-04-05', 'America/Santiago')).toEqual({
+      timeMin: '2026-04-05T04:00:00.000Z',
+      timeMax: '2026-04-06T04:00:00.000Z',
+    });
+  });
+
   it('localDate suit le fuseau, nextDate change de mois et d’année', () => {
     expect(localDate(new Date('2026-12-24T23:30:00Z'), TZ)).toBe('2026-12-25');
     expect(localDate(new Date('2026-12-24T23:30:00Z'), 'UTC')).toBe('2026-12-24');

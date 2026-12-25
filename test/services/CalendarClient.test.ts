@@ -92,7 +92,7 @@ describe('GoogleCalendarClient', () => {
       singleEvents: true,
       orderBy: 'startTime',
     });
-    expect(api.calls[0]?.fields).not.toMatch(/description|attendees/);
+    expect(api.calls[0]?.fields).toBe('nextPageToken,items(summary,location,start,end)');
     expect(events).toEqual([
       {
         kind: 'timed',

@@ -129,11 +129,19 @@ function offsetAt(instant: number, tz: string): number {
   return asUtc - Math.floor(instant / 1000) * 1000;
 }
 
-/** Instant (ms) de minuit local du jour `date` dans le fuseau `tz`. */
+/**
+ * Premier instant (ms) du jour `date` dans le fuseau `tz` : minuit local, ou l'heure du changement
+ * quand le fuseau saute minuit (America/Santiago, America/Havana : 00:00 → 01:00).
+ */
 function localMidnight(date: string, tz: string): number {
   const [y, m, d] = parseDate(date);
   const guess = Date.UTC(y, m - 1, d);
   const first = guess - offsetAt(guess, tz);
-  // Le décalage peut changer entre l'estimation et minuit local : on recalcule une fois.
-  return guess - offsetAt(first, tz);
+  // Le décalage peut changer entre l'estimation et minuit local : on recalcule une fois. Si minuit
+  // n'existe pas ce jour-là, le second calcul tombe la veille et c'est `first` (le changement) qui
+  // ouvre le jour : on garde le plus petit candidat dont la date locale est bien `date`.
+  const candidates = [guess - offsetAt(first, tz), first].filter(
+    (instant) => localDate(new Date(instant), tz) === date,
+  );
+  return candidates.length === 0 ? first : Math.min(...candidates);
 }
