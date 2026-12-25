@@ -1,0 +1,70 @@
+# Unité systemd du bot. Installation : docs/INSTALL.md, étape 8.
+#   sudo install -m 644 deploy/discord-assistant.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now discord-assistant
+# Journaux : journalctl -u discord-assistant -f
+
+[Unit]
+Description=discord-assistant (bot Discord personnel)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=discord-assistant
+Group=discord-assistant
+WorkingDirectory=/opt/discord-assistant
+
+# Valeurs par défaut ; le fichier d'environnement (secrets, mode 600) les remplace s'il les définit.
+Environment=NODE_ENV=production
+Environment=STATE_DIR=/var/lib/discord-assistant
+EnvironmentFile=/etc/discord-assistant/env
+ExecStart=/usr/bin/node dist/index.js
+
+Restart=always
+RestartSec=10
+# Attente croissante entre deux échecs consécutifs : 10 s, puis jusqu'à 15 min en 6 paliers
+# (systemd ≥ 254). Un plantage juste après la connexion referait sinon un IDENTIFY toutes les 10 s,
+# et Discord réinitialise le jeton du bot au-delà de 1 000 IDENTIFY par 24 h.
+RestartSteps=6
+RestartMaxDelaySec=15min
+
+# Crée /var/lib/discord-assistant (mode 700, propriétaire discord-assistant) : seul dossier inscriptible.
+StateDirectory=discord-assistant
+StateDirectoryMode=0700
+UMask=0077
+
+# Journal : stdout et stderr vont dans journald (taille limitée dans journald.conf, voir le guide).
+StandardOutput=journal
+StandardError=journal
+
+# Durcissement. Le bot n'a besoin que du réseau sortant et de son dossier d'état.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/discord-assistant
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+# Pas de MemoryDenyWriteExecute : le JIT de V8 (Node) a besoin de mémoire exécutable.
+
+[Install]
+WantedBy=multi-user.target
