@@ -39,9 +39,18 @@ export const DEFAULTS = {
   AGENDA_CRON: '30 7 * * *',
 } as const;
 
-/** Erreur de configuration : le message nomme la variable, jamais sa valeur. */
+/**
+ * Erreur de configuration : le message nomme la variable, jamais sa valeur. `code` est le nom de
+ * la variable : c'est lui que `describeError` journalise (« ConfigError [OWNER_USER_ID] »).
+ */
 export class ConfigError extends Error {
   public override readonly name = 'ConfigError';
+  public readonly code: string;
+
+  public constructor(variable: string, message: string) {
+    super(message);
+    this.code = variable;
+  }
 }
 
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -58,19 +67,20 @@ export function loadConfig(env: Env, logger: Logger): Config {
   };
   const required = (name: string): string => {
     const value = read(name);
-    if (value === undefined) throw new ConfigError(`Variable d'environnement manquante : ${name}`);
+    if (value === undefined)
+      throw new ConfigError(name, `Variable d'environnement manquante : ${name}`);
     return value;
   };
   const snowflake = (name: string, value: string): string => {
     if (!SNOWFLAKE.test(value)) {
-      throw new ConfigError(`${name} doit être un id Discord (17 à 20 chiffres)`);
+      throw new ConfigError(name, `${name} doit être un id Discord (17 à 20 chiffres)`);
     }
     return value;
   };
   const cronExpression = (name: keyof typeof DEFAULTS): string => {
     const value = read(name) ?? DEFAULTS[name];
     if (!cron.validate(value))
-      throw new ConfigError(`${name} n'est pas une expression cron valide`);
+      throw new ConfigError(name, `${name} n'est pas une expression cron valide`);
     return value;
   };
   /**
@@ -102,7 +112,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
 
   const timezone = read('TZ') ?? DEFAULTS.TZ;
   if (!isValidTimezone(timezone))
-    throw new ConfigError("TZ n'est pas un fuseau horaire IANA valide");
+    throw new ConfigError('TZ', "TZ n'est pas un fuseau horaire IANA valide");
   const stateDir = read('STATE_DIR') ?? DEFAULTS.STATE_DIR;
 
   const contactVars = section('contact', ['CONTACT_CHANNEL_ID', 'CONTACT_WEBHOOK_ID']);

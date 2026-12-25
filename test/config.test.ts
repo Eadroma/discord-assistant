@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig, type Env } from '../src/config.js';
+import { ConsoleLogger, describeError } from '../src/core/Logger.js';
+import { main } from '../src/main.js';
 import { FakeLogger } from './doubles/FakeLogger.js';
 
 // Valeurs factices : aucun vrai jeton, id ou compte.
@@ -62,7 +64,7 @@ describe('loadConfig', () => {
     'lève une erreur qui nomme %s quand elle manque',
     (name) => {
       expect(() => load({ ...BASE, [name]: undefined })).toThrow(
-        new ConfigError(`Variable d'environnement manquante : ${name}`),
+        new ConfigError(name, `Variable d'environnement manquante : ${name}`),
       );
       expect(() => load({ ...BASE, [name]: '   ' })).toThrow(name);
     },
@@ -156,5 +158,54 @@ describe('loadConfig', () => {
 
   it('refuse un fuseau horaire inconnu', () => {
     expect(() => load({ ...BASE, TZ: 'Mars/Olympus' })).toThrow('TZ');
+  });
+});
+
+describe('ConfigError dans le journal de démarrage', () => {
+  it('nomme la variable sans sa valeur (chemin de index.ts)', async () => {
+    const invalid = 'valeur-factice-invalide';
+    const lines: string[] = [];
+    const logger = new ConsoleLogger({ write: (_level, line) => lines.push(line) });
+    // Même traitement que src/index.ts quand main() échoue.
+    await main({ ...BASE, OWNER_USER_ID: invalid }, logger).catch((error: unknown) => {
+      logger.error('démarrage impossible', { error: describeError(error) });
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('error="ConfigError [OWNER_USER_ID]"');
+    expect(lines[0]).not.toContain(invalid);
+  });
+
+  it.each<[string, Env]>([
+    ['DISCORD_TOKEN', { ...BASE, DISCORD_TOKEN: undefined }],
+    ['OWNER_USER_ID', { ...BASE, OWNER_USER_ID: 'x' }],
+    ['TZ', { ...BASE, TZ: 'Mars/Olympus' }],
+    ['CONTACT_CHANNEL_ID', { ...BASE, CONTACT_CHANNEL_ID: 'x', CONTACT_WEBHOOK_ID: 'y' }],
+    [
+      'CONTACT_WEBHOOK_ID',
+      { ...BASE, CONTACT_CHANNEL_ID: '200000000000000002', CONTACT_WEBHOOK_ID: 'y' },
+    ],
+    [
+      'GITHUB_RECAP_CRON',
+      { ...BASE, GITHUB_USERNAME: 'u', GITHUB_TOKEN: 't', GITHUB_RECAP_CRON: 'x' },
+    ],
+    [
+      'AGENDA_CRON',
+      {
+        ...BASE,
+        GOOGLE_CALENDAR_ID: 'c',
+        GOOGLE_APPLICATION_CREDENTIALS: '/fake.json',
+        AGENDA_CRON: 'x',
+      },
+    ],
+  ])('%s passe le filtre de code de describeError', (name, env) => {
+    let thrown: unknown;
+    try {
+      load(env);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as ConfigError).code).toBe(name);
+    expect(describeError(thrown)).toBe(`ConfigError [${name}]`);
   });
 });

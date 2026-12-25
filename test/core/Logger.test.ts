@@ -63,4 +63,15 @@ describe('describeError', () => {
     expect(describeError({ code: { nested: FAKE_SECRET } })).toBe('erreur non standard');
     expect(describeError(undefined)).toBe('erreur non standard');
   });
+
+  it("ignore un code qui n'a pas une forme courte et sans espace", () => {
+    const withCode = (code: unknown) => Object.assign(new Error(FAKE_SECRET), { code });
+    expect(describeError(withCode('ECONNRESET'))).toBe('Error [ECONNRESET]');
+    expect(describeError(withCode(50007))).toBe('Error [50007]');
+    expect(describeError(withCode('A'.repeat(40)))).toBe(`Error [${'A'.repeat(40)}]`);
+    expect(describeError(withCode('A'.repeat(41)))).toBe('Error');
+    expect(describeError(withCode('E_X\nfaux journal'))).toBe('Error');
+    expect(describeError(withCode(`Bearer ${FAKE_SECRET}`))).toBe('Error');
+    expect(describeError(withCode(''))).toBe('Error');
+  });
 });
