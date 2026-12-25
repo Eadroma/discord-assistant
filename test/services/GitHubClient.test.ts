@@ -270,6 +270,79 @@ describe('GitHubRestClient', () => {
     expect(events).toHaveLength(2);
   });
 
+  it.each(['octo/..', 'octo/.', '../x', './x', '../..'])(
+    'n’appelle ni compare ni pulls pour le dépôt %s (segment . ou ..)',
+    async (repo) => {
+      const { github, calls } = client(() =>
+        json([
+          event(
+            'PushEvent',
+            '2026-12-25T10:00:00Z',
+            { ref: 'refs/heads/main', before: SHA_A, head: SHA_B },
+            repo,
+          ),
+          event(
+            'PullRequestEvent',
+            '2026-12-25T10:00:00Z',
+            { action: 'opened', number: 1, pull_request: { number: 1 } },
+            repo,
+          ),
+        ]),
+      );
+      const events = await github.listEventsSince(SINCE);
+      expect(calls).toHaveLength(1);
+      expect(events).toHaveLength(2);
+    },
+  );
+
+  it('garde un nom de dépôt avec des points (octo/mon.site, octo/.github)', async () => {
+    const { github, calls } = client((url) =>
+      url === eventsPath(1)
+        ? json([
+            event(
+              'PullRequestEvent',
+              '2026-12-25T10:00:00Z',
+              { action: 'opened', number: 1, pull_request: { number: 1 } },
+              'octo/mon.site',
+            ),
+            event(
+              'PullRequestEvent',
+              '2026-12-25T10:00:00Z',
+              { action: 'opened', number: 2, pull_request: { number: 2 } },
+              'octo/.github',
+            ),
+          ])
+        : json({ title: 'PR' }),
+    );
+    await github.listEventsSince(SINCE);
+    expect(calls.map((c) => c.url).slice(1)).toEqual([
+      'https://api.github.com/repos/octo/mon.site/pulls/1',
+      'https://api.github.com/repos/octo/.github/pulls/2',
+    ]);
+  });
+
+  it('un html_url hors de github.com donne le lien reconstruit', async () => {
+    const { github } = client((url) =>
+      url === eventsPath(1)
+        ? json([
+            event('IssuesEvent', '2026-12-25T10:00:00Z', {
+              action: 'opened',
+              issue: { number: 3, title: 'x', html_url: 'https://evil.example/octo/a/issues/3' },
+            }),
+            event('PullRequestEvent', '2026-12-25T10:00:00Z', {
+              action: 'opened',
+              number: 4,
+              pull_request: { number: 4, title: 'y', html_url: 'http://github.com/octo/a/pull/4' },
+            }),
+          ])
+        : json({}, 404),
+    );
+    const events = await github.listEventsSince(SINCE);
+    expect(
+      events.map((e) => (e.kind === 'issue' || e.kind === 'pull_request' ? e.url : '')),
+    ).toEqual(['https://github.com/octo/a/issues/3', 'https://github.com/octo/a/pull/4']);
+  });
+
   it.each([
     [401, '401'],
     [403, '403'],

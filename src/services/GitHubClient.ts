@@ -83,7 +83,8 @@ const MAX_PAGES = 3;
 /** Plafond d'appels d'enrichissement par récap (compare pour les pushes, pulls pour les PR). */
 export const MAX_ENRICHED = 10;
 const MESSAGES_PER_PUSH = 3;
-const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** `propriétaire/nom` ; les segments `.` et `..` sont refusés (ils changeraient le chemin de l'URL). */
+const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const NULL_SHA = /^0+$/;
 
