@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+state/
+package-lock.json
+# Documents rédigés à la main (tableaux alignés par leurs auteurs)
+*.md
