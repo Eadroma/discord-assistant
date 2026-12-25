@@ -12,6 +12,7 @@ export const LAST_CONTACT_MESSAGE_KEY = 'lastContactMessageId';
 /** Messages rattrapés au plus après une coupure (une page de l'API Discord). */
 export const CATCH_UP_LIMIT = 100;
 export const MORE_MESSAGES_TEXT = "… et d'autres messages, voir le salon";
+export const EMPTY_MESSAGE_TEXT = 'Message de contact sans texte, voir';
 export const FAILED_MESSAGE_TEXT = "Un message de contact n'a pas pu être transféré, voir le salon";
 
 /**
@@ -25,9 +26,9 @@ export interface ContactHistory {
 
 /**
  * Issue d'un transfert : `sent` (tous les morceaux), `partial` (le premier au moins est parti),
- * `failed` (aucun), `empty` (rien à envoyer : intent Message Content absent ?), `ignored` (filtré).
+ * `failed` (aucun), `ignored` (filtré).
  */
-type Delivery = 'sent' | 'partial' | 'failed' | 'empty' | 'ignored';
+type Delivery = 'sent' | 'partial' | 'failed' | 'ignored';
 
 const SNOWFLAKE = /^\d{17,20}$/;
 
@@ -107,7 +108,7 @@ export class ContactNotifier implements Module {
   private async deliver(message: Message): Promise<Delivery> {
     if (!this.accepts(message)) return 'ignored';
 
-    const text = formatContactMessage(message, this.timezone);
+    let text = formatContactMessage(message, this.timezone);
     if (text === undefined) {
       if (!this.warnedEmpty) {
         this.warnedEmpty = true;
@@ -115,7 +116,9 @@ export class ContactNotifier implements Module {
           messageId: message.id,
         });
       }
-      return 'empty';
+      // Sans texte (image seule, embed vide, intent absent…) : un DM court avec le lien, pour ne
+      // jamais bloquer les messages suivants.
+      text = `${EMPTY_MESSAGE_TEXT} : ${message.url}`;
     }
 
     // Morceau par morceau (chacun ≤ 2000, donc non redécoupé) pour savoir si le premier est parti.
@@ -144,12 +147,14 @@ export class ContactNotifier implements Module {
     return this.enqueue(async () => {
       if (this.gapAfter !== undefined) {
         await this.replaySafely(this.gapAfter.toString());
-        return;
+        // Trou toujours ouvert : ce message attend son tour. Refermé sans l'avoir traité (plus de
+        // 100 messages depuis le trou, historique pas encore à jour) : il est livré ci-dessous.
+        if (this.gapOpen()) return;
       }
       if (this.alreadyHandled(message.id)) return;
       const delivery = await this.deliver(message);
       if (delivery === 'sent' || delivery === 'partial') await this.markHandled(message.id);
-      else if (delivery === 'failed' || delivery === 'empty') await this.openGap(message);
+      else if (delivery === 'failed') await this.openGap(message);
     });
   }
 
@@ -225,7 +230,7 @@ export class ContactNotifier implements Module {
     for (const message of missed) {
       if (this.stopped) return;
       const delivery = await this.deliver(message);
-      if (delivery === 'failed' || delivery === 'empty') {
+      if (delivery === 'failed') {
         await this.openGap(message);
         return;
       }
@@ -268,6 +273,11 @@ export class ContactNotifier implements Module {
     }
     this.lastSaved = BigInt(value);
     return value;
+  }
+
+  /** Méthode et non test direct : replaySafely() a pu refermer le trou entre-temps. */
+  private gapOpen(): boolean {
+    return this.gapAfter !== undefined;
   }
 
   private channelLink(message: Message): string {

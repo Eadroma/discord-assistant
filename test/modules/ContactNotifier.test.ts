@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CATCH_UP_LIMIT,
   ContactNotifier,
+  EMPTY_MESSAGE_TEXT,
   FAILED_MESSAGE_TEXT,
   LAST_CONTACT_MESSAGE_KEY,
   MORE_MESSAGES_TEXT,
@@ -153,12 +154,18 @@ describe('ContactNotifier', () => {
     expect(messenger.sent).toEqual([]);
   });
 
-  it('n’envoie pas de DM vide et avertit une seule fois, avec l’id seulement', async () => {
+  it('message sans texte : DM court avec le lien, et avertit une seule fois, avec l’id seulement', async () => {
     const messenger = new FakeMessenger();
     const { notifier, logger } = setup(messenger);
-    await notifier.relay(contactMessage({ id: '500000000000000010', content: '' }));
+    expect(await notifier.relay(contactMessage({ id: '500000000000000010', content: '' }))).toBe(
+      true,
+    );
     await notifier.relay(contactMessage({ id: '500000000000000011', content: '' }));
-    expect(messenger.sent).toEqual([]);
+    const url = contactMessage().url;
+    expect(messenger.sent).toEqual([
+      `${EMPTY_MESSAGE_TEXT} : ${url}`,
+      `${EMPTY_MESSAGE_TEXT} : ${url}`,
+    ]);
     expect(logger.entries).toHaveLength(1);
     expect(logger.entries[0]?.level).toBe('warn');
     expect(logger.entries[0]?.context).toEqual({ messageId: '500000000000000010' });
@@ -647,6 +654,87 @@ describe('ContactNotifier : trou après un échec total', () => {
     expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(O.id);
     expect(alerts(messenger)).toHaveLength(1);
     expect(logger.byLevel('warn').map((e) => e.context)).toEqual([{ messageId: M.id }]);
+    expectNoContentLogged(logger);
+  });
+
+  it('un message sans texte ne bloque pas : il part avec son lien, puis les suivants, dans l’ordre', async () => {
+    const messenger = new FlakyMessenger();
+    const E = contactMessage({ id: '500000000000000101', content: '' });
+    const messages: Message[] = [E, numbered('500000000000000102')];
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      channel(messages),
+    );
+    await notifier.events.ready?.();
+    messages.push(O);
+    await notifier.events.messageCreate?.(O);
+    expect(messenger.sent).toEqual([
+      `${EMPTY_MESSAGE_TEXT} : ${E.url}`,
+      expect.stringContaining('n°500000000000000102'),
+      expect.stringContaining(`n°${O.id}`),
+    ]);
+    expect(alerts(messenger)).toEqual([]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(O.id);
+  });
+
+  it('trou suivi de plus de 100 messages : le message déclencheur est transféré', async () => {
+    const messenger = new FlakyMessenger();
+    const messages: Message[] = [];
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      channel(messages),
+    );
+    await notifier.events.ready?.();
+    messenger.failing.add(M.id);
+    messages.push(M);
+    await notifier.events.messageCreate?.(M);
+    messenger.failing.clear();
+
+    // 100 messages arrivés sans événement (gateway coupée), puis le déclencheur.
+    for (let i = 0; i < CATCH_UP_LIMIT; i++) {
+      messages.push(numbered(String(500000000000000200n + BigInt(i))));
+    }
+    const trigger = numbered('500000000000000900');
+    messages.push(trigger);
+    await notifier.events.messageCreate?.(trigger);
+
+    const ids = relayed(messenger);
+    expect(ids).toHaveLength(CATCH_UP_LIMIT + 1);
+    expect(ids.slice(0, 2)).toEqual([M.id, '500000000000000200']);
+    expect(ids.at(-1)).toBe(trigger.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(messenger.sent.some((text) => text.startsWith(MORE_MESSAGES_TEXT))).toBe(true);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(trigger.id);
+  });
+
+  it('panne DM durable : une seule alerte et une seule tentative par message reçu', async () => {
+    let attempts = 0;
+    const messenger: OwnerMessenger = {
+      send: () => {
+        attempts++;
+        return Promise.reject(Object.assign(new Error('panne'), { code: 50007 }));
+      },
+    };
+    const messages: Message[] = [];
+    const { notifier, state, logger } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      channel(messages),
+    );
+    await notifier.events.ready?.();
+    for (const message of [M, N, O]) {
+      messages.push(message);
+      await notifier.events.messageCreate?.(message);
+    }
+    // M (1) + alerte (1), puis pour N et O une seule nouvelle tentative chacun (M, toujours en tête).
+    expect(attempts).toBe(4);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { messageId: M.id },
+      { code: '50007' },
+    ]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(LAST_ID);
     expectNoContentLogged(logger);
   });
 });
