@@ -85,6 +85,19 @@ describe('formatGitHubRecap', () => {
     expect(text).toContain('- PR ouverte : [\\#7](<https://github.com/octo/a/pull/7>)');
   });
 
+  it('branche supprimée : sa propre ligne, pas « push sans détail »', () => {
+    const text = formatGitHubRecap([
+      { kind: 'branch_deleted', repo: 'octo/a', createdAt: at, branch: 'old' },
+      { kind: 'branch_deleted', repo: 'octo/a', createdAt: at, branch: 'old' },
+    ]);
+    expect(text).toBe(
+      ['**Récap GitHub des dernières 24 h**', '', '**octo/a**', '- Branche supprimée : old'].join(
+        '\n',
+      ),
+    );
+    expect(text).not.toContain('push');
+  });
+
   it('journée vide : message court', () => {
     expect(formatGitHubRecap([])).toBe(NO_GITHUB_ACTIVITY);
     expect(NO_GITHUB_ACTIVITY).toBe('Aucune activité GitHub sur les dernières 24 h.');

@@ -321,6 +321,29 @@ describe('GitHubRestClient', () => {
     ]);
   });
 
+  it('suppression de branche (head nul) : aucun appel compare, événement branch_deleted', async () => {
+    const { github, calls } = client(() =>
+      json([
+        event('PushEvent', '2026-12-25T10:00:00Z', {
+          ref: 'refs/heads/old-feature',
+          before: SHA_A,
+          head: '0'.repeat(40),
+        }),
+      ]),
+    );
+    const events = await github.listEventsSince(SINCE);
+    expect(calls.filter((c) => c.url.includes('/compare/'))).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(events).toEqual([
+      {
+        kind: 'branch_deleted',
+        repo: 'octo/a',
+        createdAt: new Date('2026-12-25T10:00:00Z'),
+        branch: 'old-feature',
+      },
+    ]);
+  });
+
   it('un html_url hors de github.com donne le lien reconstruit', async () => {
     const { github } = client((url) =>
       url === eventsPath(1)

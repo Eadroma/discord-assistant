@@ -1,4 +1,5 @@
 import type {
+  BranchDeletedEvent,
   CreateEvent,
   GitHubEvent,
   IssueEvent,
@@ -48,6 +49,9 @@ export function formatGitHubRecap(events: readonly GitHubEvent[]): string {
           .filter((e): e is CreateEvent => e.kind === 'create')
           .reverse()
           .map(createLine),
+        ...deletedBranchLines(
+          list.filter((e): e is BranchDeletedEvent => e.kind === 'branch_deleted'),
+        ),
       ];
       return [`**${escapeMarkdown(repo)}**`, ...lines].join('\n');
     });
@@ -91,6 +95,11 @@ function createLine(event: CreateEvent): string {
   return event.ref === undefined
     ? '- Nouvelle branche'
     : `- Nouvelle branche : ${escapeMarkdown(event.ref)}`;
+}
+
+function deletedBranchLines(events: readonly BranchDeletedEvent[]): string[] {
+  const branches = [...new Set(events.map((e) => e.branch))];
+  return branches.map((branch) => `- Branche supprimée : ${escapeMarkdown(branch)}`);
 }
 
 /** Lien masqué ; les chevrons empêchent l'aperçu (embed) de Discord. */

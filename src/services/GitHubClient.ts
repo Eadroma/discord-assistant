@@ -46,7 +46,14 @@ export interface CreateEvent extends BaseEvent {
 }
 
 /** Événement GitHub retenu pour le récap ; les autres types sont ignorés. */
-export type GitHubEvent = PushEvent | PullRequestEvent | IssueEvent | CreateEvent;
+/** Push dont `head` est le SHA nul : la branche a été supprimée (aucun commit à lire). */
+export interface BranchDeletedEvent extends BaseEvent {
+  readonly kind: 'branch_deleted';
+  readonly branch: string;
+}
+
+export type GitHubEvent =
+  PushEvent | PullRequestEvent | IssueEvent | CreateEvent | BranchDeletedEvent;
 
 export interface GitHubClient {
   /**
@@ -272,6 +279,10 @@ function parseKnownEvent(raw: Record<string, unknown>, createdAt: Date): GitHubE
       const ref = str(payload, 'ref');
       if (ref === undefined) return undefined;
       const branch = ref.replace(/^refs\/heads\//, '');
+      const head = str(payload, 'head');
+      if (head !== undefined && NULL_SHA.test(head)) {
+        return { kind: 'branch_deleted', repo, createdAt, branch };
+      }
       // Ancien format (avant l'allègement de l'API Events) : commits et size encore présents.
       const size = num(payload, 'size');
       const legacy = Array.isArray(payload.commits) ? (payload.commits as unknown[]) : undefined;
