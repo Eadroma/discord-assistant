@@ -9,7 +9,7 @@ It is a single-user bot: anyone can run their own copy with their own configurat
 
 ## Features
 
-- **Contact relay.** Your website's contact form posts to a Discord channel through a webhook. The bot forwards every message from that webhook (and only that webhook) to you as a DM, with the date and a link to the original message. *Coming:* catching up on messages posted while the bot was offline.
+- **Contact relay.** Your website's contact form posts to a Discord channel through a webhook. The bot forwards every message from that webhook (and only that webhook) to you as a DM, with the date and a link to the original message. After a restart it catches up on the messages posted while it was offline (up to 100, oldest first). A message without text arrives as a short DM with its link; a message that cannot be delivered triggers a single alert DM, without content, and is retried on the next message or restart.
 - **Evening GitHub recap.** Every day at 21:00 (configurable), a summary of the account's activity: pushes with their commit messages, pull requests, issues, new and deleted branches, grouped by repository.
 - **Morning agenda.** Every day at 07:30 (configurable), the events of the day from a Google Calendar shared read-only with a service account: all-day events first, then timed ones with their place.
 
@@ -34,6 +34,7 @@ flowchart TD
     Bot --> GR[GitHubRecap]
     Bot --> CR[CalendarRecap]
     CN -. OwnerMessenger .-> DM[DM to the owner]
+    CN -. StateStore .-> ST[STATE_DIR/state.json]
     GR -. GitHubClient .-> GH[GitHub API, read-only]
     GR -. OwnerMessenger .-> DM
     CR -. CalendarClient .-> GC[Google Calendar, read-only]
@@ -69,7 +70,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `DISCORD_TOKEN` | always | | Bot token (Discord developer portal, Bot tab). **Secret.** |
 | `OWNER_USER_ID` | always | | Your Discord user id (17 to 20 digits): the DM recipient. |
 | `TZ` | — | `Europe/Paris` | Time zone of the scheduled recaps. |
-| `STATE_DIR` | — | `./state` | Folder of the bot's state file (`state.json`, used by the upcoming offline catch-up; it never holds message content). |
+| `STATE_DIR` | — | `./state` | Folder of the bot's state file (`state.json`: the id of the last contact message handled, used for the offline catch-up; never any content). |
 | `CONTACT_CHANNEL_ID` | contact relay | | Id of the channel the contact form posts to. |
 | `CONTACT_WEBHOOK_ID` | contact relay | | Id of the contact form's webhook: only its messages are forwarded. It is the number after `/webhooks/` in the webhook URL; never copy what follows (the webhook token, a secret). |
 | `GITHUB_USERNAME` | GitHub recap | | Account whose activity is summarized. |
