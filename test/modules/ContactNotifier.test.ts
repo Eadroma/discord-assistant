@@ -1,8 +1,9 @@
-import type { Message } from 'discord.js';
+import { SnowflakeUtil, type Message } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
   CATCH_UP_LIMIT,
   ContactNotifier,
+  FAILED_MESSAGE_TEXT,
   LAST_CONTACT_MESSAGE_KEY,
   MORE_MESSAGES_TEXT,
   type ContactHistory,
@@ -365,10 +366,23 @@ describe('ContactNotifier : rattrapage', () => {
     expectNoContentLogged(logger);
   });
 
-  it('premier démarrage dans un salon vide : rien d’enregistré', async () => {
+  it('premier démarrage dans un salon vide : l’instant présent devient le point de départ', async () => {
+    const before = Date.now();
     const { notifier, state } = setup(new FakeMessenger(), new InMemoryStateStore());
     await notifier.events.ready?.();
-    expect(state.writes).toEqual([]);
+    const saved = state.values.get(LAST_CONTACT_MESSAGE_KEY) ?? '';
+    expect(saved).toMatch(/^\d{17,20}$/);
+    const at = SnowflakeUtil.timestampFrom(saved);
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(Date.now());
+
+    // Un message posté pendant une coupure, avant le premier message du salon, est rattrapé.
+    const missed = numbered(String(SnowflakeUtil.generate({ timestamp: at + 1000 })));
+    const messenger = new FakeMessenger();
+    const history = new FakeHistory(({ after }) => (after === saved ? [missed] : []));
+    const restarted = setup(messenger, state, history);
+    await restarted.notifier.events.ready?.();
+    expect(relayedIds(messenger)).toEqual([missed.id]);
   });
 
   it.each([
@@ -499,10 +513,12 @@ describe('ContactNotifier : rattrapage', () => {
     );
     await notifier.events.ready?.();
     expect(sent).toHaveLength(1);
-    expect(calls).toBe(3);
+    // 2 morceaux du 1er message, le 2e message, puis le DM d'alerte (lui aussi en échec).
+    expect(calls).toBe(4);
     expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000101');
     expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
       { messageId: '500000000000000102' },
+      { code: '50007' },
     ]);
     expectNoContentLogged(logger);
   });
@@ -534,5 +550,103 @@ describe('ContactNotifier : rattrapage', () => {
     page.resolve([numbered('500000000000000101')]);
     await ready;
     expect(messenger.sent).toEqual([]);
+  });
+});
+
+describe('ContactNotifier : trou après un échec total', () => {
+  /** Messager dont l'envoi échoue pour les messages dont l'id est dans `failing`. */
+  class FlakyMessenger implements OwnerMessenger {
+    public readonly sent: string[] = [];
+    public readonly failing = new Set<string>();
+
+    public send(text: string): Promise<void> {
+      const id = /n°(\d+)/.exec(text)?.[1];
+      if (id !== undefined && this.failing.has(id)) {
+        return Promise.reject(Object.assign(new Error(text), { code: 50007 }));
+      }
+      this.sent.push(text);
+      return Promise.resolve();
+    }
+  }
+
+  /** Salon simulé : `fetch` renvoie ses messages postérieurs à `after`, ou le plus récent. */
+  function channel(messages: Message[]) {
+    return new FakeHistory(({ after, limit }) =>
+      after === undefined
+        ? messages.slice(-limit)
+        : messages.filter((m) => BigInt(m.id) > BigInt(after)).slice(0, limit),
+    );
+  }
+
+  const alerts = (messenger: FlakyMessenger) =>
+    messenger.sent.filter((text) => text.startsWith(FAILED_MESSAGE_TEXT));
+  const relayed = (messenger: FlakyMessenger) =>
+    messenger.sent.flatMap((text) => /n°(\d+)/.exec(text)?.[1] ?? []);
+
+  const M = numbered('500000000000000101');
+  const N = numbered('500000000000000102');
+  const O = numbered('500000000000000103');
+
+  it('en direct : M en échec puis N, M repart avant N, une seule fois chacun', async () => {
+    const messenger = new FlakyMessenger();
+    const messages: Message[] = [];
+    const history = channel(messages);
+    const { notifier, state, logger } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await notifier.events.ready?.();
+
+    messenger.failing.add(M.id);
+    messages.push(M);
+    await notifier.events.messageCreate?.(M);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(LAST_ID);
+    expect(alerts(messenger)).toEqual([
+      `${FAILED_MESSAGE_TEXT} : https://discord.com/channels/${GUILD_ID}/${CHANNEL_ID}`,
+    ]);
+
+    messenger.failing.clear();
+    messages.push(N);
+    await notifier.events.messageCreate?.(N);
+    expect(relayed(messenger)).toEqual([M.id, N.id]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(N.id);
+
+    // Trou refermé : O est livré seul, sans relire l'historique.
+    const fetches = history.calls.length;
+    messages.push(O);
+    await notifier.events.messageCreate?.(O);
+    expect(history.calls).toHaveLength(fetches);
+    expect(relayed(messenger)).toEqual([M.id, N.id, O.id]);
+    expect(alerts(messenger)).toHaveLength(1);
+    expectNoContentLogged(logger);
+  });
+
+  it('rattrapage interrompu puis messages en direct : M puis N puis O, une seule alerte', async () => {
+    const messenger = new FlakyMessenger();
+    const messages: Message[] = [M];
+    const { notifier, state, logger } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      channel(messages),
+    );
+    messenger.failing.add(M.id);
+    await notifier.events.ready?.();
+    expect(relayed(messenger)).toEqual([]);
+
+    // M échoue encore : N n'est pas livré seul, et pas de deuxième alerte.
+    messages.push(N);
+    await notifier.events.messageCreate?.(N);
+    expect(relayed(messenger)).toEqual([]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(LAST_ID);
+
+    messenger.failing.clear();
+    messages.push(O);
+    await notifier.events.messageCreate?.(O);
+    expect(relayed(messenger)).toEqual([M.id, N.id, O.id]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(O.id);
+    expect(alerts(messenger)).toHaveLength(1);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([{ messageId: M.id }]);
+    expectNoContentLogged(logger);
   });
 });

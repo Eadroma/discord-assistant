@@ -76,7 +76,8 @@ export class JsonFileStateStore implements StateStore {
     try {
       const handle = await open(tmp, 'wx', 0o600);
       try {
-        // Le mode d'open() passe par l'umask : on le fixe explicitement.
+        // open() applique l'umask, qui ne peut que retirer des droits (0o600 & ~umask) : chmod
+        // garantit exactement 600, lecture et écriture par le seul propriétaire.
         await handle.chmod(0o600);
         await handle.writeFile(text, 'utf8');
         await handle.sync();
