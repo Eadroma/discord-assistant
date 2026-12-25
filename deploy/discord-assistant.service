@@ -22,6 +22,11 @@ ExecStart=/usr/bin/node dist/index.js
 
 Restart=always
 RestartSec=10
+# Attente croissante entre deux échecs consécutifs : 10 s, puis jusqu'à 15 min en 6 paliers
+# (systemd ≥ 254). Un plantage juste après la connexion referait sinon un IDENTIFY toutes les 10 s,
+# et Discord réinitialise le jeton du bot au-delà de 1 000 IDENTIFY par 24 h.
+RestartSteps=6
+RestartMaxDelaySec=15min
 
 # Crée /var/lib/discord-assistant (mode 700, propriétaire discord-assistant) : seul dossier inscriptible.
 StateDirectory=discord-assistant

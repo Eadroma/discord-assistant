@@ -99,7 +99,7 @@ Le bot lit l'agenda avec un compte de service, en lecture seule, sans écran de 
 1. Ouvre <https://console.cloud.google.com/>, crée un projet (par exemple `discord-assistant`).
 2. **API et services**, **Bibliothèque**, cherche **Google Calendar API**, **Activer**.
 3. **IAM et administration**, **Comptes de service**, **Créer un compte de service**. Nom : `discord-assistant`. N'accorde **aucun rôle IAM** sur le projet (étapes facultatives : passe-les). Le compte n'a besoin d'aucun droit Google Cloud : il ne lit que l'agenda que tu lui partages à l'étape 6.
-4. Ouvre le compte de service, onglet **Clés**, **Ajouter une clé**, **Créer une clé**, **JSON**. Le fichier se télécharge : c'est un secret. Ne le mets ni dans le dépôt, ni dans un nuage, ni en pièce jointe. Il ira sur le serveur à l'étape 7, hors du dépôt, dans `/etc/discord-assistant/google-sa.json`, en mode 600, propriétaire `discord-assistant` (l'utilisateur du service).
+4. Ouvre le compte de service, onglet **Clés**, **Ajouter une clé**, **Créer une clé**, **JSON**. Le fichier se télécharge : c'est un secret. Ne le mets ni dans le dépôt, ni dans un nuage, ni en pièce jointe. Il ira sur le serveur à l'étape 7, hors du dépôt, dans `/etc/discord-assistant/google-sa.json`, en mode 640, propriétaire root, groupe `discord-assistant` (l'utilisateur du service) : lisible par le bot seul.
 5. Note l'e-mail du compte de service, de la forme `discord-assistant@<projet>.iam.gserviceaccount.com`.
 6. Google Agenda, **Paramètres**, choisis l'agenda à résumer, **Partager avec des personnes en particulier**, **Ajouter des personnes** : l'e-mail du compte de service, droit **Voir tous les détails des événements**. Pas plus : surtout pas **Apporter des modifications aux événements** ni **Apporter des modifications et gérer le partage**. Le bot n'a besoin que de lire.
 7. Dans les mêmes paramètres, section **Intégrer l'agenda**, copie l'**ID de l'agenda**. C'est `GOOGLE_CALENDAR_ID`.
@@ -118,7 +118,7 @@ Si la clé fuit : onglet **Clés** du compte de service, supprime-la, crée-en u
    - **SSH keys** : colle ta clé publique (`~/.ssh/id_ed25519.pub`). N'utilise pas de mot de passe.
    - Réseau : le VCN par défaut. Garde l'adresse IP publique : elle sert seulement à SSH.
 3. Si Oracle répond **Out of capacity** (fréquent pour l'A1 à Marseille) : réessaie plus tard, ou prends **VM.Standard.E2.1.Micro** (AMD, 1 Go, toujours gratuite) avec l'image Ubuntu 24.04 **x86_64**. 1 Go suffit au bot ; ajoute seulement un peu de swap pour la compilation (étape 6.1).
-4. **Aucun port entrant à part SSH (22)**. Le bot n'ouvre aucun port : il se connecte vers Discord, GitHub et Google. Vérifie dans **Networking**, **Virtual cloud networks**, ton VCN, **Security Lists** : une seule règle d'entrée, TCP 22. N'en ajoute pas. Tu peux même restreindre sa source à ton adresse IP.
+4. **Aucun port entrant à part SSH (22)**. Le bot n'ouvre aucun port : il se connecte vers Discord, GitHub et Google. Vérifie dans **Networking**, **Virtual cloud networks**, ton VCN, **Security Lists** : une seule règle d'entrée, TCP 22. N'en ajoute pas, et restreins sa source à ton adresse IP (`<ton-ip>/32`) plutôt que `0.0.0.0/0`.
 
 ---
 
@@ -131,6 +131,12 @@ Connecte-toi : `ssh ubuntu@<ip-du-serveur>`. Les commandes ci-dessous se lancent
 sudo apt-get update && sudo apt-get -y upgrade
 sudo apt-get install -y git unattended-upgrades
 ```
+
+SSH : connexion par clé uniquement, jamais en root. Vérifie que la commande suivante affiche `passwordauthentication no` et `permitrootlogin no` (sinon, corrige dans `/etc/ssh/sshd_config.d/`, puis `sudo systemctl reload ssh`) :
+```sh
+sudo sshd -T | grep -Ei '^(passwordauthentication|permitrootlogin) '
+```
+En option : `sudo apt-get install -y fail2ban` (sa configuration par défaut protège déjà SSH).
 
 Sur E2.1.Micro seulement (1 Go de mémoire), ajoute 1 Go de swap pour `npm ci` et la compilation :
 ```sh
@@ -183,7 +189,7 @@ Quand le dépôt sera **public**, plus besoin de clé : `git clone https://githu
 Puis compile :
 ```sh
 cd /opt/discord-assistant
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund   # aucun script d'installation des dépendances
 npm run build
 ```
 
@@ -191,11 +197,11 @@ npm run build
 
 ## 7. Secrets : `/etc/discord-assistant/env` et `google-sa.json`
 
-Le dossier est lisible par le groupe du service, chaque fichier est en mode 600, propriétaire `discord-assistant`.
+Le dossier appartient à root, lisible par le groupe du service. `env` est en `root:root` 600 : c'est systemd, en root, qui le lit avant de lancer le bot. `google-sa.json` est en `root:discord-assistant` 640 : le bot peut le lire, pas le modifier.
 
 ```sh
 sudo install -d -m 750 -o root -g discord-assistant /etc/discord-assistant
-sudo install -m 600 -o discord-assistant -g discord-assistant /dev/null /etc/discord-assistant/env
+sudo install -m 600 -o root -g root /dev/null /etc/discord-assistant/env
 sudoedit /etc/discord-assistant/env
 ```
 
@@ -225,13 +231,13 @@ GOOGLE_APPLICATION_CREDENTIALS=/etc/discord-assistant/google-sa.json
 AGENDA_CRON=30 7 * * *
 ```
 
-Clé Google : depuis **ton ordinateur**, envoie le fichier dans le dossier de `ubuntu`, puis installe-le et efface la copie :
+Clé Google : depuis **ton ordinateur**, envoie le fichier dans le dossier de `ubuntu`, installe-le, puis supprime la copie :
 ```sh
 # sur ton ordinateur
 scp ~/Téléchargements/<projet>-xxxxxxxx.json ubuntu@<ip-du-serveur>:google-sa.json
 # sur le serveur
-sudo install -m 600 -o discord-assistant -g discord-assistant ~/google-sa.json /etc/discord-assistant/google-sa.json
-shred -u ~/google-sa.json
+sudo install -m 640 -o root -g discord-assistant ~/google-sa.json /etc/discord-assistant/google-sa.json
+rm ~/google-sa.json
 ```
 Supprime aussi le fichier téléchargé sur ton ordinateur (ou range-le dans ton gestionnaire de mots de passe).
 
@@ -239,8 +245,8 @@ Vérifie :
 ```sh
 sudo ls -la /etc/discord-assistant
 # drwxr-x--- root              discord-assistant  .
-# -rw------- discord-assistant discord-assistant  env
-# -rw------- discord-assistant discord-assistant  google-sa.json
+# -rw------- root              root               env
+# -rw-r----- root              discord-assistant  google-sa.json
 ```
 
 ---
@@ -263,7 +269,7 @@ sudo systemctl enable --now discord-assistant
 systemctl status discord-assistant
 ```
 
-Le service tourne sous `discord-assistant`, sans droits root. Il ne peut écrire que dans `/var/lib/discord-assistant` (créé par systemd, mode 700), redémarre seul 10 secondes après un arrêt, et démarre au boot. `systemd-analyze security discord-assistant` affiche son niveau de confinement.
+Le service tourne sous `discord-assistant`, sans droits root. Il ne peut écrire que dans `/var/lib/discord-assistant` (créé par systemd, mode 700), redémarre seul après un arrêt, et démarre au boot. L'attente avant de redémarrer passe de 10 secondes à 15 minutes au fil des échecs consécutifs (`RestartSteps`, `RestartMaxDelaySec`) : un bot qui plante en boucle ne se reconnecte pas toutes les 10 secondes, car Discord réinitialise le jeton au-delà de 1 000 connexions par 24 heures. `systemd-analyze security discord-assistant` affiche son niveau de confinement.
 
 ### 8.3 Lire les journaux
 ```sh
@@ -284,7 +290,7 @@ Teste : envoie un message par le formulaire du portfolio, il doit arriver en mes
 /opt/discord-assistant/deploy/update.sh
 ```
 
-En tant que `ubuntu` (pas root). Le script fait `git pull --ff-only`, `npm ci`, `npm run build`, redémarre le service et vérifie qu'il tourne. Il s'arrête à la première erreur. Si l'unité systemd a changé, réinstalle-la (étape 8.2, `install` puis `daemon-reload`) avant de relancer le service.
+En tant que `ubuntu` (pas root). Le script fait `git pull --ff-only`, `npm ci --ignore-scripts`, `npm run build`, redémarre le service, puis vérifie au bout de 15 secondes qu'il est actif et que systemd ne l'a pas relancé entre-temps. Si une étape échoue, il revient au commit d'avant (`git reset --hard`), réinstalle et recompile cette version, redémarre le service s'il l'avait déjà redémarré, affiche `ÉCHEC` et sort avec un code non nul. Il refuse de partir si des fichiers suivis ont été modifiés dans `/opt/discord-assistant`. Si l'unité systemd a changé, réinstalle-la (étape 8.2, `install` puis `daemon-reload`) avant de relancer le service.
 
 Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restart discord-assistant`.
 
