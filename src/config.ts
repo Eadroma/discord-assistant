@@ -73,7 +73,10 @@ export function loadConfig(env: Env, logger: Logger): Config {
       throw new ConfigError(`${name} n'est pas une expression cron valide`);
     return value;
   };
-  /** Valeurs d'une section, ou `undefined` si elle est vide (silencieux) ou incomplète (avertissement). */
+  /**
+   * Valeurs d'une section, ou `undefined` si elle est vide (journalisé en info : module non configuré)
+   * ou incomplète (avertissement avec les variables manquantes).
+   */
   const section = <K extends string>(
     module: string,
     names: readonly K[],

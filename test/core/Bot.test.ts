@@ -84,7 +84,7 @@ describe('Bot', () => {
     expect(errors[0]?.context).toMatchObject({
       module: 'cassé',
       event: 'messageCreate',
-      error: 'Error: boom',
+      error: 'Error',
     });
     expect(JSON.stringify(logger.entries)).not.toContain('contenu privé');
   });
@@ -139,7 +139,7 @@ describe('Bot', () => {
     expect(logger.byLevel('error')[0]?.context).toMatchObject({
       module: 'recap',
       task: 'cassée',
-      error: 'Error: api',
+      error: 'Error',
     });
 
     await bot.stop();
@@ -225,7 +225,7 @@ describe('Bot', () => {
     expect(scheduler.jobs.map((j) => j.name)).toEqual(['sain:matin']);
     expect(logger.byLevel('error')[0]).toMatchObject({
       message: 'module cassé désactivé',
-      context: { module: 'cassé', error: 'Error: init' },
+      context: { module: 'cassé', error: 'Error' },
     });
     expect(client.calls.at(-1)).toBe('login');
 

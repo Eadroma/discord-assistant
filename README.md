@@ -9,7 +9,7 @@ It is a single-user bot: anyone can run their own copy with their own configurat
 
 ## Features
 
-- **Contact relay.** Your website's contact form posts to a Discord channel through a webhook. The bot forwards every message from that webhook (and only that webhook) to you as a DM, with the date and a link to the original message. After a restart it catches up on the messages posted while it was offline (up to 100, oldest first). A message without text arrives as a short DM with its link; a message that cannot be delivered triggers a single alert DM, without content, and is retried on the next message or restart.
+- **Contact relay.** Your website's contact form posts to a Discord channel through a webhook. The bot forwards every message from that webhook (and only that webhook) to you as a DM, with the date and a link to the original message. After a restart it catches up on the messages posted while it was offline (up to 100, oldest first). If more than 100 messages were missed, it relays the 100 oldest, then sends a single DM with a link to the channel instead of relaying the rest. A message without text arrives as a short DM with its link; a message that cannot be delivered triggers a single alert DM, without content, and is retried on the next message or restart.
 - **Evening GitHub recap.** Every day at 21:00 (configurable), a summary of the account's activity: pushes with their commit messages, pull requests, issues, new and deleted branches, grouped by repository.
 - **Morning agenda.** Every day at 07:30 (configurable), the events of the day from a Google Calendar shared read-only with a service account: all-day events first, then timed ones with their place.
 

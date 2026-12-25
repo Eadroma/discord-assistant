@@ -27,9 +27,40 @@ describe('ConsoleLogger', () => {
 });
 
 describe('describeError', () => {
-  it('résume une erreur en chaîne', () => {
-    expect(describeError(new TypeError('x'))).toBe('TypeError: x');
-    expect(describeError('texte')).toBe('texte');
-    expect(describeError({ secret: 'objet' })).toBe('erreur non standard');
+  const FAKE_SECRET = 'jeton-factice-0000';
+
+  it("garde le nom d'une erreur sans code, jamais son message", () => {
+    const error = new TypeError(`échec de GET /x?token=${FAKE_SECRET}`);
+    const described = describeError(error);
+    expect(described).toBe('TypeError');
+    expect(described).not.toContain(FAKE_SECRET);
+  });
+
+  it("garde le nom et le code d'une erreur, jamais son message", () => {
+    const error = Object.assign(new Error(`Authorization: Bearer ${FAKE_SECRET}`), {
+      code: 'ECONNRESET',
+    });
+    expect(describeError(error)).toBe('Error [ECONNRESET]');
+    expect(describeError(Object.assign(new Error(FAKE_SECRET), { code: 50007 }))).toBe(
+      'Error [50007]',
+    );
+  });
+
+  it('ne journalise pas le message à travers le logger', () => {
+    const { logger, lines } = capture();
+    const error = Object.assign(new RangeError(`secret ${FAKE_SECRET}`), { code: 'E_FAKE' });
+    logger.error('échec', { error: describeError(error) });
+    expect(lines[0]?.[1]).toContain('error="RangeError [E_FAKE]"');
+    expect(lines[0]?.[1]).not.toContain(FAKE_SECRET);
+  });
+
+  it("résume une valeur qui n'est pas une Error sans la recopier", () => {
+    expect(describeError(`texte avec ${FAKE_SECRET}`)).toBe('erreur non standard');
+    expect(describeError({ secret: FAKE_SECRET })).toBe('erreur non standard');
+    expect(describeError({ code: 'ENOENT', message: FAKE_SECRET })).toBe(
+      'erreur non standard [ENOENT]',
+    );
+    expect(describeError({ code: { nested: FAKE_SECRET } })).toBe('erreur non standard');
+    expect(describeError(undefined)).toBe('erreur non standard');
   });
 });
