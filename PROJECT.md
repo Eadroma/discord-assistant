@@ -41,7 +41,7 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier mess
 | Runtime | Node.js LTS | 22 | ARM64 disponible sur Oracle A1 |
 | Discord | discord.js | 14 | référence, Gateway gérée (reconnexion) |
 | Planification | node-cron | dernière stable | option `timezone`, aucune infra |
-| GitHub | `fetch` natif | — | 2 appels REST, pas besoin d'Octokit |
+| GitHub | `fetch` natif | — | quelques GET REST (events sur 3 pages au plus, puis `compare` et `pulls`, 10 de chaque au plus), pas besoin d'Octokit |
 | Google Agenda | `@googleapis/calendar` + `google-auth-library` | dernière stable | client officiel, léger (pas `googleapis` complet) |
 | Tests | Vitest | dernière stable | comme le portfolio |
 | Lint / format | ESLint + typescript-eslint (`strictTypeChecked`) + Prettier | — | `--max-warnings 0`, `no-floating-promises`, `explicit-member-accessibility` |
@@ -118,6 +118,7 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 
 ## 9. Zones sensibles (avis humain)
 - Secrets (jeton du bot, jeton GitHub, clé du compte de service Google) : uniquement dans `/etc/discord-assistant/env` et `/etc/discord-assistant/google-sa.json` sur le serveur (mode 600, propriétaire = utilisateur du service). Saisis par le propriétaire, jamais par un agent.
+- Jeton GitHub : fine-grained, en lecture seule, limité aux dépôts voulus, avec une date d'expiration. Permissions de dépôt : Metadata, Contents (`compare`) et Pull requests (`pulls`) en lecture ; permission de compte Events en lecture pour les événements privés. Jamais un jeton classique avec le scope `repo`.
 - Rendre le dépôt public : après relecture Sécurité de tout l'historique, décision du propriétaire.
 - Contenu des messages de contact (nom, e-mail, téléphone) : transféré en DM au propriétaire uniquement, jamais journalisé ni stocké.
 
@@ -129,7 +130,8 @@ Prettier ignore les `*.md` (tableaux alignés à la main).
 - Intent **Message Content** : privilégié, à activer par le propriétaire sur le portail Discord, sinon `message.content` est vide.
 - Un DM n'est possible que si le bot partage un serveur avec le destinataire.
 - Google OAuth en mode « Testing » : refresh token expiré après 7 jours. D'où le compte de service (ADR ci-dessous).
-- API GitHub `/users/{user}/events` : 300 événements max, 90 jours ; les événements privés n'apparaissent qu'avec un jeton du même compte ayant accès aux dépôts. À vérifier dans le ticket du récap.
+- API GitHub `/users/{user}/events` : 300 événements max, 90 jours ; les événements privés n'apparaissent qu'avec un jeton du même compte (permission Events en lecture), présence à vérifier au déploiement.
+- L'API Events a été allégée : `PushEvent` n'a plus ni `commits` ni `size`, `PullRequestEvent` n'a plus de titre ni de `html_url` (`action` vaut aussi `merged`). D'où `GET /repos/{repo}/compare/{before}...{head}` et `GET /repos/{repo}/pulls/{n}`, 10 de chaque au plus par récap ; en cas d'échec, ligne courte.
 - Événements « journée entière » Google : `start.date` au lieu de `start.dateTime`.
 
 ## 11. Décisions (ADR courts)
