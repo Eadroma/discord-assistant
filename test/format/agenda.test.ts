@@ -98,6 +98,37 @@ describe('formatAgenda', () => {
     ]);
   });
 
+  it('montre la fin avec la date quand l’événement finit un autre jour', () => {
+    const text = formatAgenda(
+      [
+        {
+          kind: 'timed',
+          title: 'Soirée',
+          start: '2026-12-25T22:00:00+01:00',
+          end: '2026-12-26T02:00:00+01:00',
+        },
+        {
+          kind: 'timed',
+          title: 'Garde',
+          start: '2026-12-24T20:00:00+01:00',
+          end: '2026-12-27T08:00:00+01:00',
+        },
+        {
+          kind: 'timed',
+          title: 'Veillée',
+          start: '2026-12-25T23:00:00+01:00',
+          end: '2026-12-26T00:00:00+01:00',
+        },
+      ],
+      DAY,
+    );
+    expect(text.split('\n').slice(1)).toEqual([
+      '- 22:00 → 26/12 02:00 Soirée',
+      '- 00:00 → 27/12 08:00 Garde (suite)',
+      '- 23:00–00:00 Veillée',
+    ]);
+  });
+
   it('écarte une journée entière dont la date de fin (exclusive) est aujourd’hui', () => {
     const events: CalendarEvent[] = [
       { kind: 'all-day', title: 'Hier', startDate: '2026-12-24', endDate: '2026-12-25' },

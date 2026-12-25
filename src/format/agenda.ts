@@ -30,7 +30,9 @@ export function dayBounds(date: string, tz: string): { timeMin: string; timeMax:
 
 /**
  * Message du récap : d'abord les événements « journée entière », puis `HH:MM–HH:MM Titre`, et le
- * lieu s'il existe (titre et lieu échappés). Un événement commencé avant le jour porte « (suite) ». Fonction pure.
+ * lieu s'il existe (titre et lieu échappés). Un événement commencé avant le jour porte « (suite) » ;
+ * un événement qui finit après minuit montre sa fin avec la date : `22:00 → 26/12 02:00 Titre`.
+ * Fonction pure.
  */
 export function formatAgenda(
   events: readonly CalendarEvent[],
@@ -59,9 +61,12 @@ export function formatAgenda(
     const continued = start < dayStart;
     const from = continued ? '00:00' : clock(start, day.tz);
     const suite = continued ? ' (suite)' : '';
-    lines.push(
-      `- ${from}–${clock(end, day.tz)} ${escapeMarkdown(event.title)}${suite}${place(event.location)}`,
-    );
+    // Fin à minuit pile : elle reste dans le jour (`23:00–00:00`).
+    const span =
+      end > dayEnd
+        ? `${from} → ${shortDate(end, day.tz)} ${clock(end, day.tz)}`
+        : `${from}–${clock(end, day.tz)}`;
+    lines.push(`- ${span} ${escapeMarkdown(event.title)}${suite}${place(event.location)}`);
   }
 
   if (lines.length === 0) return EMPTY_AGENDA;
@@ -75,6 +80,12 @@ function place(location: string | undefined): string {
 function clock(instant: number, tz: string): string {
   const parts = partsIn(new Date(instant), tz);
   return `${parts.hour}:${parts.minute}`;
+}
+
+/** `JJ/MM` de l'instant dans le fuseau. */
+function shortDate(instant: number, tz: string): string {
+  const parts = partsIn(new Date(instant), tz);
+  return `${parts.day}/${parts.month}`;
 }
 
 function longDate(date: string): string {
