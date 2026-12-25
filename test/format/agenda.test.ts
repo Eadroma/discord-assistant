@@ -78,6 +78,26 @@ describe('formatAgenda', () => {
     ]);
   });
 
+  it('échappe la mise en forme Discord du titre et du lieu', () => {
+    const text = formatAgenda(
+      [
+        {
+          kind: 'timed',
+          title: '**Urgent** @everyone',
+          location: '[ici](<x>)',
+          start: '2026-12-25T09:00:00+01:00',
+          end: '2026-12-25T10:00:00+01:00',
+        },
+        { kind: 'all-day', title: '~~Congé~~', startDate: '2026-12-25', endDate: '2026-12-26' },
+      ],
+      DAY,
+    );
+    expect(text.split('\n').slice(1)).toEqual([
+      '- Journée entière : \\~\\~Congé\\~\\~',
+      '- 09:00–10:00 \\*\\*Urgent\\*\\* \\@everyone · \\[ici\\]\\(\\<x\\>\\)',
+    ]);
+  });
+
   it('écarte une journée entière dont la date de fin (exclusive) est aujourd’hui', () => {
     const events: CalendarEvent[] = [
       { kind: 'all-day', title: 'Hier', startDate: '2026-12-24', endDate: '2026-12-25' },

@@ -53,6 +53,7 @@ export class CalendarUnavailableError extends Error {
 export interface EventsApi {
   list(
     params: calendar_v3.Params$Resource$Events$List,
+    options: { timeout: number },
   ): Promise<{ data: calendar_v3.Schema$Events }>;
 }
 
@@ -70,6 +71,8 @@ export interface ServiceAccountOptions {
 /** Seuls ces champs sont demandés à Google : ni description, ni participants. */
 const FIELDS = 'nextPageToken,items(summary,location,start,end)';
 const MAX_PAGES = 10;
+/** Délai par requête (ms) : au-delà, l'agenda est considéré injoignable (erreur réseau). */
+export const REQUEST_TIMEOUT_MS = 10_000;
 const NETWORK_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -79,6 +82,9 @@ const NETWORK_CODES = new Set([
   'ENETUNREACH',
   'EHOSTUNREACH',
   'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  // gaxios : délai `timeout` dépassé.
+  'TimeoutError',
 ]);
 
 /** Google Agenda via un compte de service. Le seul code qui parle à Google. */
@@ -119,16 +125,19 @@ export class GoogleCalendarClient implements CalendarClient {
     do {
       let data: calendar_v3.Schema$Events;
       try {
-        ({ data } = await api.list({
-          calendarId: this.calendarId,
-          timeMin,
-          timeMax,
-          timeZone: tz,
-          singleEvents: true,
-          orderBy: 'startTime',
-          fields: FIELDS,
-          ...(pageToken === undefined ? {} : { pageToken }),
-        }));
+        ({ data } = await api.list(
+          {
+            calendarId: this.calendarId,
+            timeMin,
+            timeMax,
+            timeZone: tz,
+            singleEvents: true,
+            orderBy: 'startTime',
+            fields: FIELDS,
+            ...(pageToken === undefined ? {} : { pageToken }),
+          },
+          { timeout: REQUEST_TIMEOUT_MS },
+        ));
       } catch (error) {
         throw toUnavailable(error);
       }

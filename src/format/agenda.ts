@@ -1,4 +1,5 @@
 import type { CalendarEvent } from '../services/CalendarClient.js';
+import { escapeMarkdown } from './markdown.js';
 
 export const EMPTY_AGENDA = "Rien à l'agenda aujourd'hui.";
 
@@ -29,7 +30,7 @@ export function dayBounds(date: string, tz: string): { timeMin: string; timeMax:
 
 /**
  * Message du récap : d'abord les événements « journée entière », puis `HH:MM–HH:MM Titre`, et le
- * lieu s'il existe. Un événement commencé avant le jour porte « (suite) ». Fonction pure.
+ * lieu s'il existe (titre et lieu échappés). Un événement commencé avant le jour porte « (suite) ». Fonction pure.
  */
 export function formatAgenda(
   events: readonly CalendarEvent[],
@@ -45,7 +46,9 @@ export function formatAgenda(
       continue;
     }
     const suite = event.startDate < day.date ? ' (suite)' : '';
-    lines.push(`- Journée entière : ${event.title}${suite}${place(event.location)}`);
+    lines.push(
+      `- Journée entière : ${escapeMarkdown(event.title)}${suite}${place(event.location)}`,
+    );
   }
 
   for (const event of events) {
@@ -56,7 +59,9 @@ export function formatAgenda(
     const continued = start < dayStart;
     const from = continued ? '00:00' : clock(start, day.tz);
     const suite = continued ? ' (suite)' : '';
-    lines.push(`- ${from}–${clock(end, day.tz)} ${event.title}${suite}${place(event.location)}`);
+    lines.push(
+      `- ${from}–${clock(end, day.tz)} ${escapeMarkdown(event.title)}${suite}${place(event.location)}`,
+    );
   }
 
   if (lines.length === 0) return EMPTY_AGENDA;
@@ -64,7 +69,7 @@ export function formatAgenda(
 }
 
 function place(location: string | undefined): string {
-  return location === undefined ? '' : ` · ${location}`;
+  return location === undefined ? '' : ` · ${escapeMarkdown(location)}`;
 }
 
 function clock(instant: number, tz: string): string {

@@ -19,13 +19,16 @@ const FAKE_KEY_MARKER = 'CLE-FACTICE-NE-PAS-DIVULGUER';
 
 class FakeEventsApi implements EventsApi {
   public readonly calls: calendar_v3.Params$Resource$Events$List[] = [];
+  public readonly options: { timeout: number }[] = [];
   public pages: calendar_v3.Schema$Events[] = [{ items: [] }];
   public error: unknown;
 
   public list(
     params: calendar_v3.Params$Resource$Events$List,
+    options: { timeout: number },
   ): Promise<{ data: calendar_v3.Schema$Events }> {
     this.calls.push(params);
+    this.options.push(options);
     if (this.error !== undefined) return Promise.reject(this.error as Error);
     return Promise.resolve({ data: this.pages[this.calls.length - 1] ?? {} });
   }
@@ -141,6 +144,21 @@ describe('GoogleCalendarClient', () => {
       expect((error as Error).message).not.toContain(FAKE_KEY_MARKER);
     },
   );
+
+  it('impose un délai de 10 s par requête ; le dépasser est une erreur réseau', async () => {
+    const api = new FakeEventsApi();
+    await clientWith(api).listEventsForDay('2026-12-25', TZ);
+    expect(api.options).toEqual([{ timeout: 10_000 }]);
+
+    // Forme de l'erreur de gaxios quand `timeout` est dépassé.
+    api.error = Object.assign(new Error('The operation was aborted due to timeout'), {
+      code: 'TimeoutError',
+    });
+    const { messenger, logger, recap } = recapWith(clientWith(api));
+    await recap.sendAgenda();
+    expect(messenger.sent).toEqual(['Agenda indisponible (erreur réseau)']);
+    expect(logger.entries[0]?.context).toMatchObject({ reason: 'network' });
+  });
 
   it('traduit une erreur réseau', async () => {
     const api = new FakeEventsApi();
