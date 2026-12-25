@@ -6,6 +6,7 @@ import type {
   PullRequestEvent,
   PushEvent,
 } from '../services/GitHubClient.js';
+import { escapeMarkdown } from './markdown.js';
 
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
 const TITLE = '**Récap GitHub des dernières 24 h**';
@@ -118,9 +119,4 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function truncate(text: string): string {
   const parts = Array.from(graphemes.segment(text), (s) => s.segment);
   return parts.length > MAX_TEXT ? `${parts.slice(0, MAX_TEXT - 1).join('')}…` : text;
-}
-
-/** Neutralise la mise en forme Discord dans un texte venu de GitHub (titres, messages, branches). */
-export function escapeMarkdown(text: string): string {
-  return text.replace(/[\\*_~`|[\]()<>#@-]/g, '\\$&');
 }

@@ -71,9 +71,9 @@ src/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
-  format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères)
+  format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé)
 test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
-test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler ; à venir : InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
+test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler, FakeCalendarClient ; à venir : InMemoryStateStore, FakeGitHubClient
 deploy/
   discord-assistant.service  # unité systemd
 ```

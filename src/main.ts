@@ -2,8 +2,10 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
+import { CalendarRecap } from './modules/CalendarRecap.js';
 import { ContactNotifier } from './modules/ContactNotifier.js';
 import { GitHubRecap } from './modules/GitHubRecap.js';
+import { GoogleCalendarClient } from './services/CalendarClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
 import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
@@ -55,6 +57,21 @@ export function githubModule(
   });
 }
 
+/** Module agenda si sa section de config existe. Ne lit pas la clé : elle est lue à chaque récap. */
+export function calendarModule(
+  config: Pick<Config, 'calendar' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+): CalendarRecap | undefined {
+  if (!config.calendar) return undefined;
+  return new CalendarRecap({
+    calendar: GoogleCalendarClient.fromServiceAccount(config.calendar),
+    messenger,
+    config: { cron: config.calendar.cron, timezone: config.timezone },
+    logger: logger.child('calendar'),
+  });
+}
+
 /**
  * Racine de composition : config → services → Bot → modules → start().
  * Seul fichier qui instancie des implémentations concrètes de services.
@@ -83,6 +100,8 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   if (contact) bot.register(contact);
   const github = githubModule(config, messenger, logger);
   if (github) bot.register(github);
+  const calendar = calendarModule(config, messenger, logger);
+  if (calendar) bot.register(calendar);
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {
