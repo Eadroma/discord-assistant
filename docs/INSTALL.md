@@ -24,7 +24,7 @@ Les trois modules sont facultatifs : un module dont les variables sont vides est
 
 ### 1.1 Créer l'application et le bot
 1. Ouvre <https://discord.com/developers/applications> et clique **New Application**. Donne-lui un nom.
-2. Onglet **Installation** (à confirmer par DevOps) : **Install Link** sur **None**, et décoche **User Install** (seul **Guild Install** reste coché). Enregistre.
+2. Onglet **Installation** : **Install Link** sur **None**, et décoche **User Install** (seul **Guild Install** reste coché). Enregistre.
 3. Onglet **Bot** :
    - **Reset Token**, puis copie le jeton dans ton gestionnaire de mots de passe. Il ne sera plus affiché. C'est `DISCORD_TOKEN`.
    - Désactive **Public Bot** : personne d'autre que toi ne pourra l'inviter.
@@ -291,7 +291,7 @@ Teste : envoie un message par le formulaire du portfolio, il doit arriver en mes
 /opt/discord-assistant/deploy/update.sh
 ```
 
-En tant que `ubuntu` (pas root). Le script fait `git pull --ff-only`, `npm ci --ignore-scripts`, `npm run build`, redémarre le service, puis vérifie au bout de 15 secondes qu'il est actif et que systemd ne l'a pas relancé entre-temps. Si une étape échoue, il revient au commit d'avant (`git reset --hard`), réinstalle et recompile cette version, redémarre le service s'il l'avait déjà redémarré, affiche `ÉCHEC` et sort avec un code non nul. Il refuse de partir si des fichiers suivis ont été modifiés dans `/opt/discord-assistant`. Si l'unité systemd a changé, réinstalle-la (étape 8.2, `install` puis `daemon-reload`) avant de relancer le service.
+En tant que `ubuntu` (pas root). Le script fait `git pull --ff-only`, `npm ci --ignore-scripts`, `npm run build`, redémarre le service, puis vérifie au bout de 15 secondes qu'il est actif et que systemd ne l'a pas relancé entre-temps. Si une étape échoue, il revient au commit d'avant (`git reset --hard`), réinstalle et recompile cette version, redémarre le service s'il l'avait déjà redémarré et refait le contrôle des 15 secondes sur cette version, affiche `ÉCHEC` et sort avec un code non nul. Il termine par `reste sur <commit>` si le retour arrière a réussi, sinon par `le retour arrière a échoué aussi` (voir Dépannage). Il refuse de partir si des fichiers suivis ont été modifiés dans `/opt/discord-assistant`. Si l'unité systemd a changé, réinstalle-la (étape 8.2, `install` puis `daemon-reload`) avant de relancer le service.
 
 Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restart discord-assistant`.
 
@@ -309,6 +309,8 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | Récap GitHub en erreur 401 | jeton GitHub expiré ou supprimé (étape 3) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
 | `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
+| `update.sh` : `le retour arrière a échoué aussi (git reset, npm ci ou build)` | `npm ci` ou le build échoue durablement (réseau, disque plein) : ne redémarre pas le service, corrige la cause, puis relance `update.sh` |
+| `update.sh` : `le retour arrière a échoué aussi : … ne tient pas non plus` | l'ancienne version plante aussi, donc la cause n'est pas le code : lis `journalctl -u discord-assistant -n 50` (souvent `/etc/discord-assistant/env` ou Discord) |
 
 ## En cas de fuite d'un secret
 Révoque-le d'abord, remplace-le ensuite dans `/etc/discord-assistant/env`, puis `sudo systemctl restart discord-assistant` :
