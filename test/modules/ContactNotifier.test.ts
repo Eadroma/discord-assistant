@@ -1,6 +1,12 @@
 import type { Message } from 'discord.js';
 import { describe, expect, it } from 'vitest';
-import { ContactNotifier } from '../../src/modules/ContactNotifier.js';
+import {
+  CATCH_UP_LIMIT,
+  ContactNotifier,
+  LAST_CONTACT_MESSAGE_KEY,
+  MORE_MESSAGES_TEXT,
+  type ContactHistory,
+} from '../../src/modules/ContactNotifier.js';
 import {
   DiscordOwnerMessenger,
   type DmCapableClient,
@@ -8,11 +14,13 @@ import {
 } from '../../src/services/OwnerMessenger.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
 // Ids factices.
 const CHANNEL_ID = '200000000000000002';
 const WEBHOOK_ID = '300000000000000003';
 const BOT_ID = '600000000000000006';
+const GUILD_ID = '400000000000000004';
 const SECRET_CONTENT = 'Personne Exemple, personne@example.com, 0600000000';
 
 interface Fields {
@@ -27,6 +35,7 @@ function contactMessage(fields: Fields = {}): Message {
   return {
     id: fields.id ?? '500000000000000005',
     channelId: fields.channelId ?? CHANNEL_ID,
+    guildId: GUILD_ID,
     webhookId: fields.webhookId === undefined ? WEBHOOK_ID : fields.webhookId,
     author: { id: fields.authorId ?? fields.webhookId ?? WEBHOOK_ID },
     client: { user: { id: BOT_ID } },
@@ -37,15 +46,37 @@ function contactMessage(fields: Fields = {}): Message {
   } as unknown as Message;
 }
 
-function setup(messenger: OwnerMessenger = new FakeMessenger()) {
+/** Historique simulé : `pages` donne la réponse à chaque appel, `calls` garde les options reçues. */
+class FakeHistory implements ContactHistory {
+  public readonly calls: { after?: string; limit: number }[] = [];
+  public constructor(
+    private readonly respond: (options: {
+      readonly after?: string;
+      readonly limit: number;
+    }) => readonly Message[] | Promise<readonly Message[]> = () => [],
+  ) {}
+
+  public fetch(options: { readonly after?: string; readonly limit: number }) {
+    this.calls.push({ ...options });
+    return Promise.resolve(this.respond(options));
+  }
+}
+
+function setup(
+  messenger: OwnerMessenger = new FakeMessenger(),
+  state = new InMemoryStateStore(),
+  history: ContactHistory = new FakeHistory(),
+) {
   const logger = new FakeLogger();
   const notifier = new ContactNotifier({
     messenger,
     config: { channelId: CHANNEL_ID, webhookId: WEBHOOK_ID },
     timezone: 'Europe/Paris',
     logger,
+    state,
+    history,
   });
-  return { notifier, logger };
+  return { notifier, logger, state };
 }
 
 /** Aucune entrée de journal ne contient le contenu du message. */
@@ -221,5 +252,287 @@ describe('ContactNotifier avec DiscordOwnerMessenger (client simulé)', () => {
       code: '50007',
     });
     expectNoContentLogged(logger);
+  });
+});
+
+/** Message de contact d'id `id`, dont le contenu porte l'id (pour vérifier l'ordre des DM). */
+function numbered(id: string): Message {
+  return contactMessage({ id, content: `${SECRET_CONTENT} n°${id}` });
+}
+
+/** Ids des messages transférés, dans l'ordre des DM. */
+function relayedIds(messenger: FakeMessenger): string[] {
+  return messenger.sent.flatMap((text) => /n°(\d+)/.exec(text)?.[1] ?? []);
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+const LAST_ID = '500000000000000100';
+
+describe('ContactNotifier : état', () => {
+  it('enregistre l’id après un transfert réussi en direct, pas après un message ignoré', async () => {
+    const { notifier, state } = setup();
+    await notifier.events.messageCreate?.(contactMessage({ id: '500000000000000101' }));
+    await notifier.events.messageCreate?.(
+      contactMessage({ id: '500000000000000102', webhookId: null, authorId: '700000000000000007' }),
+    );
+    await notifier.events.messageCreate?.(
+      contactMessage({ id: '500000000000000103', channelId: '200000000000000099' }),
+    );
+    expect(state.writes).toEqual([[LAST_CONTACT_MESSAGE_KEY, '500000000000000101']]);
+  });
+
+  it('n’enregistre rien après un échec total du DM', async () => {
+    const { notifier, state } = setup({ send: () => Promise.reject(new Error('échec')) });
+    await notifier.events.messageCreate?.(contactMessage());
+    expect(state.writes).toEqual([]);
+  });
+
+  it('ne garde dans l’état que l’id, jamais le contenu', async () => {
+    const { notifier, state } = setup();
+    await notifier.events.messageCreate?.(contactMessage());
+    expect(JSON.stringify([...state.values])).not.toContain('example.com');
+    expect([...state.values.keys()]).toEqual([LAST_CONTACT_MESSAGE_KEY]);
+  });
+
+  it('journalise seulement l’id et le code si l’état ne peut pas être écrit', async () => {
+    const state = new InMemoryStateStore();
+    state.set = () => Promise.reject(Object.assign(new Error('/chemin'), { code: 'EACCES' }));
+    const messenger = new FakeMessenger();
+    const { notifier, logger } = setup(messenger, state);
+    await notifier.events.messageCreate?.(contactMessage());
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.entries.map((e) => e.context)).toEqual([
+      { messageId: '500000000000000005', code: 'EACCES' },
+    ]);
+  });
+});
+
+describe('ContactNotifier : rattrapage', () => {
+  it('transfère les messages manqués du plus ancien au plus récent (snowflakes en BigInt)', async () => {
+    const messenger = new FakeMessenger();
+    // 17 chiffres < 18 chiffres : l'ordre des chaînes serait faux.
+    const after = '99999999999999990';
+    const ids = ['100000000000000002', '99999999999999999', '100000000000000001'];
+    const history = new FakeHistory(() => ids.map(numbered));
+    const { notifier, state, logger } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: after }),
+      history,
+    );
+    await notifier.events.ready?.();
+    expect(history.calls).toEqual([{ after, limit: CATCH_UP_LIMIT }]);
+    expect(relayedIds(messenger)).toEqual([
+      '99999999999999999',
+      '100000000000000001',
+      '100000000000000002',
+    ]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('100000000000000002');
+    expect(logger.byLevel('info').at(-1)?.context).toEqual({ messages: 3 });
+    expectNoContentLogged(logger);
+  });
+
+  it('ne transfère que le webhook attendu, et dépasse les messages ignorés', async () => {
+    const messenger = new FakeMessenger();
+    const history = new FakeHistory(() => [
+      numbered('500000000000000101'),
+      contactMessage({ id: '500000000000000102', webhookId: null, authorId: '700000000000000007' }),
+    ]);
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await notifier.events.ready?.();
+    expect(relayedIds(messenger)).toEqual(['500000000000000101']);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000102');
+  });
+
+  it('premier démarrage : ne rattrape rien et enregistre le dernier message existant', async () => {
+    const messenger = new FakeMessenger();
+    const history = new FakeHistory(() => [numbered('500000000000000050')]);
+    const { notifier, state, logger } = setup(messenger, new InMemoryStateStore(), history);
+    await notifier.events.ready?.();
+    expect(history.calls).toEqual([{ limit: 1 }]);
+    expect(messenger.sent).toEqual([]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000050');
+    expectNoContentLogged(logger);
+  });
+
+  it('premier démarrage dans un salon vide : rien d’enregistré', async () => {
+    const { notifier, state } = setup(new FakeMessenger(), new InMemoryStateStore());
+    await notifier.events.ready?.();
+    expect(state.writes).toEqual([]);
+  });
+
+  it.each([
+    ['un id invalide', new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: '{corrompu' })],
+    [
+      'un état illisible',
+      Object.assign(new InMemoryStateStore(), {
+        get: () => Promise.reject(Object.assign(new Error('x'), { code: 'EISDIR' })),
+      }),
+    ],
+  ])('%s : avertit puis se comporte comme au premier démarrage', async (_label, state) => {
+    const messenger = new FakeMessenger();
+    const history = new FakeHistory(() => [numbered('500000000000000050')]);
+    const { notifier, logger } = setup(messenger, state, history);
+    await notifier.events.ready?.();
+    expect(logger.byLevel('warn')).toHaveLength(1);
+    expect(history.calls).toEqual([{ limit: 1 }]);
+    expect(messenger.sent).toEqual([]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000050');
+  });
+
+  it('plus de 100 messages : transfère les 100 plus anciens puis signale les autres', async () => {
+    const messenger = new FakeMessenger();
+    const page = Array.from({ length: CATCH_UP_LIMIT }, (_, i) =>
+      numbered(String(500000000000000101n + BigInt(i))),
+    );
+    const newest = page.at(-1)?.id ?? '';
+    const history = new FakeHistory(({ after }) =>
+      after === LAST_ID ? [...page].reverse() : [numbered('500000000000000999')],
+    );
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await notifier.events.ready?.();
+    expect(history.calls).toEqual([
+      { after: LAST_ID, limit: CATCH_UP_LIMIT },
+      { after: newest, limit: 1 },
+    ]);
+    expect(relayedIds(messenger)).toEqual(page.map((m) => m.id));
+    expect(messenger.sent).toHaveLength(CATCH_UP_LIMIT + 1);
+    expect(messenger.sent.at(-1)).toBe(
+      `${MORE_MESSAGES_TEXT} : https://discord.com/channels/${GUILD_ID}/${CHANNEL_ID}`,
+    );
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(newest);
+  });
+
+  it('exactement 100 messages : pas de DM « autres messages »', async () => {
+    const messenger = new FakeMessenger();
+    const page = Array.from({ length: CATCH_UP_LIMIT }, (_, i) =>
+      numbered(String(500000000000000101n + BigInt(i))),
+    );
+    const history = new FakeHistory(({ after }) => (after === LAST_ID ? page : []));
+    const { notifier } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await notifier.events.ready?.();
+    expect(messenger.sent).toHaveLength(CATCH_UP_LIMIT);
+  });
+
+  it('un message reçu en direct pendant le rattrapage n’est pas transféré deux fois', async () => {
+    const messenger = new FakeMessenger();
+    const page = deferred<readonly Message[]>();
+    const history = new FakeHistory(() => page.promise);
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    const ready = notifier.events.ready?.();
+    // Arrivent pendant le fetch : le premier est aussi dans l'historique, le second non.
+    const live1 = notifier.events.messageCreate?.(numbered('500000000000000102'));
+    const live2 = notifier.events.messageCreate?.(numbered('500000000000000103'));
+    page.resolve([numbered('500000000000000102'), numbered('500000000000000101')]);
+    await Promise.all([ready, live1, live2]);
+    expect(relayedIds(messenger)).toEqual([
+      '500000000000000101',
+      '500000000000000102',
+      '500000000000000103',
+    ]);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000103');
+  });
+
+  it('premier démarrage : un message reçu en direct pendant la lecture du point de départ est transféré', async () => {
+    const messenger = new FakeMessenger();
+    const page = deferred<readonly Message[]>();
+    const { notifier, state } = setup(
+      messenger,
+      new InMemoryStateStore(),
+      new FakeHistory(() => page.promise),
+    );
+    const ready = notifier.events.ready?.();
+    const live = notifier.events.messageCreate?.(numbered('500000000000000102'));
+    page.resolve([numbered('500000000000000102')]);
+    await Promise.all([ready, live]);
+    expect(relayedIds(messenger)).toEqual(['500000000000000102']);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000102');
+  });
+
+  it('échec partiel : marqué traité ; échec total : rattrapage interrompu, message à renvoyer', async () => {
+    const sent: string[] = [];
+    let calls = 0;
+    // 1er message : premier morceau parti, deuxième en échec. 2e message : échec total.
+    const messenger: OwnerMessenger = {
+      send: (text) => {
+        calls++;
+        if (calls >= 2) return Promise.reject(Object.assign(new Error(text), { code: 50007 }));
+        sent.push(text);
+        return Promise.resolve();
+      },
+    };
+    const long = contactMessage({
+      id: '500000000000000101',
+      content: 'personne@example.com ' + 'mot '.repeat(600),
+    });
+    const history = new FakeHistory(() => [
+      long,
+      numbered('500000000000000102'),
+      numbered('500000000000000103'),
+    ]);
+    const { notifier, state, logger } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await notifier.events.ready?.();
+    expect(sent).toHaveLength(1);
+    expect(calls).toBe(3);
+    expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe('500000000000000101');
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { messageId: '500000000000000102' },
+    ]);
+    expectNoContentLogged(logger);
+  });
+
+  it('journalise seulement le code si l’historique ne peut pas être lu', async () => {
+    const history = new FakeHistory(() =>
+      Promise.reject(Object.assign(new Error(SECRET_CONTENT), { code: 50001 })),
+    );
+    const { notifier, logger } = setup(
+      new FakeMessenger(),
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      history,
+    );
+    await expect(notifier.events.ready?.()).resolves.toBeUndefined();
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: '50001' }]);
+    expectNoContentLogged(logger);
+  });
+
+  it('s’arrête après stop()', async () => {
+    const messenger = new FakeMessenger();
+    const page = deferred<readonly Message[]>();
+    const { notifier } = setup(
+      messenger,
+      new InMemoryStateStore({ [LAST_CONTACT_MESSAGE_KEY]: LAST_ID }),
+      new FakeHistory(() => page.promise),
+    );
+    const ready = notifier.events.ready?.();
+    await notifier.stop();
+    page.resolve([numbered('500000000000000101')]);
+    await ready;
+    expect(messenger.sent).toEqual([]);
   });
 });

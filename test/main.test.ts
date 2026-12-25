@@ -1,6 +1,13 @@
-import { GatewayIntentBits } from 'discord.js';
+import { GatewayIntentBits, type Message } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
-import { calendarModule, contactModule, githubModule, intentsFor } from '../src/main.js';
+import {
+  calendarModule,
+  channelHistory,
+  contactModule,
+  githubModule,
+  intentsFor,
+  type ChannelsClient,
+} from '../src/main.js';
 import { CalendarRecap } from '../src/modules/CalendarRecap.js';
 import { ContactNotifier } from '../src/modules/ContactNotifier.js';
 import { GitHubRecap } from '../src/modules/GitHubRecap.js';
@@ -23,10 +30,18 @@ describe('intentsFor', () => {
   });
 });
 
+// Le module ne lit l'historique qu'à `ready` : un client vide suffit ici.
+const NO_CLIENT = {} as ChannelsClient;
+
 describe('contactModule', () => {
   it('ne crée pas de module sans section contact', () => {
     expect(
-      contactModule({ contact: undefined, timezone: 'UTC' }, new FakeMessenger(), new FakeLogger()),
+      contactModule(
+        { contact: undefined, timezone: 'UTC', stateDir: './state' },
+        new FakeMessenger(),
+        new FakeLogger(),
+        NO_CLIENT,
+      ),
     ).toBeUndefined();
   });
 
@@ -34,9 +49,10 @@ describe('contactModule', () => {
     // Ids factices.
     const contact = { channelId: '200000000000000002', webhookId: '300000000000000003' };
     const module = contactModule(
-      { contact, timezone: 'UTC' },
+      { contact, timezone: 'UTC', stateDir: './state' },
       new FakeMessenger(),
       new FakeLogger(),
+      NO_CLIENT,
     );
     expect(module).toBeInstanceOf(ContactNotifier);
     expect(module?.name).toBe('contact');
@@ -87,5 +103,50 @@ describe('calendarModule', () => {
     expect(module?.name).toBe('calendar');
     expect(module?.tasks.map((t) => [t.name, t.cron])).toEqual([['morning-agenda', '30 7 * * *']]);
     expect(logger.entries).toEqual([]);
+  });
+});
+
+describe('channelHistory', () => {
+  // Ids factices.
+  const CHANNEL_ID = '200000000000000002';
+
+  function client(channel: unknown) {
+    const fetchedChannels: string[] = [];
+    const fake = {
+      channels: {
+        fetch: (id: string) => {
+          fetchedChannels.push(id);
+          return Promise.resolve(channel);
+        },
+      },
+    } as unknown as ChannelsClient;
+    return { fake, fetchedChannels };
+  }
+
+  it('ne relit que le salon de contact et transmet after et limit', async () => {
+    const options: unknown[] = [];
+    const message = { id: '500000000000000005' } as unknown as Message;
+    const { fake, fetchedChannels } = client({
+      isTextBased: () => true,
+      messages: {
+        fetch: (o: unknown) => {
+          options.push(o);
+          return Promise.resolve(new Map([[message.id, message]]));
+        },
+      },
+    });
+    const history = channelHistory(fake, CHANNEL_ID);
+    expect(await history.fetch({ after: '500000000000000001', limit: 100 })).toEqual([message]);
+    await history.fetch({ limit: 1 });
+    expect(fetchedChannels).toEqual([CHANNEL_ID, CHANNEL_ID]);
+    expect(options).toEqual([{ after: '500000000000000001', limit: 100 }, { limit: 1 }]);
+  });
+
+  it.each([
+    ['introuvable', null],
+    ['non textuel', { isTextBased: () => false }],
+  ])('rejette un salon %s', async (_label, channel) => {
+    const history = channelHistory(client(channel).fake, CHANNEL_ID);
+    await expect(history.fetch({ limit: 1 })).rejects.toMatchObject({ code: 'salon-invalide' });
   });
 });

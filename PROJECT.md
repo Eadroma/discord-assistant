@@ -32,7 +32,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 
 Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
 
-Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier message transféré). Le contenu des messages n'est jamais journalisé.
+Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier message de contact traité, jamais de contenu). Le contenu des messages n'est jamais journalisé.
 
 ## 3. Stack et versions
 | Élément | Choix | Version | Pourquoi |
@@ -73,7 +73,7 @@ src/
     CalendarRecap.ts         # class CalendarRecap implements Module
   format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé)
 test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
-test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler, FakeCalendarClient ; à venir : InMemoryStateStore, FakeGitHubClient
+test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler, InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
 deploy/
   discord-assistant.service  # unité systemd
 ```
