@@ -13,16 +13,24 @@
 
 ## 2. Comment ça marche
 ```
-Discord Gateway ──messageCreate──▶ features/contactRelay ──▶ DM au propriétaire
-node-cron (Europe/Paris) ──▶ features/githubRecap ──fetch──▶ API GitHub (lecture) ──▶ DM
-node-cron (Europe/Paris) ──▶ features/agendaRecap ──▶ API Google Calendar (lecture, compte de service) ──▶ DM
-state/ (fichier JSON) ◀──▶ contactRelay (dernier message vu, pour rattraper après une coupure)
+            ┌──────────────────────── Bot (src/core/Bot.ts) ────────────────────────┐
+Discord ──▶ │ client discord.js · cycle de vie · répartit les événements aux modules │
+Gateway     │ planifie les tâches des modules via Scheduler · isole leurs erreurs     │
+            └───────┬──────────────────────┬──────────────────────┬──────────────────┘
+                    ▼                      ▼                      ▼
+             ContactNotifier          GitHubRecap            CalendarRecap      (src/modules/, implémentent Module)
+             │ OwnerMessenger         │ GitHubClient          │ CalendarClient
+             │ StateStore             │ OwnerMessenger        │ OwnerMessenger
+                    ▼                      ▼                      ▼
+             DM au propriétaire     API GitHub (lecture)   Google Calendar (lecture)
 ```
-1. `src/index.ts` charge la config (`src/config.ts`), crée le client discord.js, branche les fonctionnalités actives, puis se connecte.
-2. `src/config.ts` lit les variables d'environnement, les valide et désactive une fonctionnalité dont la config manque (journal clair, pas de plantage).
-3. `src/features/contactRelay.ts` écoute `messageCreate` sur `CONTACT_CHANNEL_ID` et transfère le message en DM (`src/discord/dm.ts` découpe au-delà de 2000 caractères).
-4. `src/features/githubRecap.ts` et `src/features/agendaRecap.ts` sont planifiés par `src/scheduler.ts` (node-cron, fuseau `TZ`).
-5. Les fonctions qui formatent les messages sont pures (`src/format/*.ts`) et testées sans réseau.
+1. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services.
+2. `Bot.start()` : pour chaque module, abonne ses `events`, planifie ses `tasks` via `Scheduler`, appelle `start()`, puis connecte le client. `Bot.stop()` fait l'inverse (SIGTERM/SIGINT).
+3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
+4. Les fonctions de mise en forme sont pures (`src/format/*.ts`) et testées sans réseau.
+5. Une erreur dans un module (gestionnaire d'événement ou tâche) est journalisée avec le nom du module ; les autres modules continuent.
+
+Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
 
 Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier message transféré). Le contenu des messages n'est jamais journalisé.
 
@@ -46,20 +54,38 @@ Règle de choix : existant → bibliothèque standard → dépendance déjà ins
 ## 4. Architecture et arborescence
 ```
 src/
-  index.ts          # point d'entrée : config → client → fonctionnalités → login
-  config.ts         # lecture + validation des variables d'environnement
-  scheduler.ts      # enregistre les tâches cron (fuseau TZ)
-  logger.ts         # journal sur stdout/stderr (journald), jamais de contenu de message ni de secret
-  discord/dm.ts     # envoi d'un DM au propriétaire, découpage 2000 caractères
-  features/         # une fonctionnalité = un fichier, export `register(ctx)`
-  format/           # fonctions pures de mise en forme, testées
-  state.ts          # lecture/écriture atomique de STATE_DIR/state.json
+  main.ts                    # racine de composition : config → services → bot.register(...) → bot.start()
+  config.ts                  # classe/fonction de chargement : sections typées par module, validation
+  core/
+    Bot.ts                   # classe Bot : client, register(), start(), stop(), répartition, isolation des erreurs
+    Module.ts                # interface Module + types ModuleEvents, ScheduledTask
+    Logger.ts                # interface Logger + ConsoleLogger (stdout/stderr → journald)
+  services/
+    OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
+    Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
+    StateStore.ts            # interface + JsonFileStateStore (écriture atomique)
+    GitHubClient.ts          # interface + GitHubRestClient (fetch)
+    CalendarClient.ts        # interface + GoogleCalendarClient (compte de service)
+  modules/
+    ContactNotifier.ts       # class ContactNotifier implements Module
+    GitHubRecap.ts           # class GitHubRecap implements Module
+    CalendarRecap.ts         # class CalendarRecap implements Module
+  format/                    # fonctions pures de mise en forme
+test/doubles/                # FakeMessenger, FakeScheduler, InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
 deploy/
-  discord-assistant.service   # unité systemd
-tests/ ou *.test.ts à côté du fichier
+  discord-assistant.service  # unité systemd
 ```
-- `features/*` peut importer `discord/`, `format/`, `state`, `logger`, `config`. `format/*` n'importe rien qui fait du réseau.
-- Une nouvelle fonctionnalité = un fichier dans `features/` + une ligne dans `src/index.ts` + ses variables dans `config.ts` et `.env.example`.
+Contrat d'un module :
+```ts
+export interface Module {
+  readonly name: string;
+  readonly events?: Partial<{ messageCreate: (m: Message) => Promise<void>; ready: () => Promise<void> }>;
+  readonly tasks?: readonly ScheduledTask[];   // { name, cron, run(): Promise<void> }
+  start?(): Promise<void>;
+  stop?(): Promise<void>;
+}
+```
+Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `core/Module`, `core/Logger`. Jamais `modules/` → un autre module, ni `modules/` → une implémentation concrète de service. Seul `main.ts` importe les implémentations.
 
 ## 5. Bonnes pratiques (spécifiques à ce projet)
 - Format : Prettier, lancé par `npm run format` ; la CI vérifie `format:check`.
@@ -67,7 +93,8 @@ tests/ ou *.test.ts à côté du fichier
 - Erreurs : une erreur d'une fonctionnalité est journalisée et n'arrête pas le bot. Une config invalide au démarrage arrête le bot avec un message clair (sauf fonctionnalité optionnelle désactivée).
 - Typage : `strict: true`, pas de `any`.
 - Async : toujours `await` ou `.catch` ; pas de promesse flottante (règle ESLint).
-- Interdits : secret, id Discord, adresse d'agenda ou nom de compte en dur (même dans les tests : valeurs factices), `console.log` du contenu d'un message, intents Discord non nécessaires.
+- Classes : une classe par fichier, dépendances par constructeur (objet `deps` typé), champs `private readonly`. Pas de singleton ni d'état global.
+- Interdits : JavaScript, secret, id Discord, adresse d'agenda ou nom de compte en dur (même dans les tests : valeurs factices), `console.log` du contenu d'un message, intents Discord non nécessaires.
 
 ## 6. Commandes
 | But | Commande |
@@ -105,6 +132,7 @@ GitHub Actions sur chaque PR et sur `main` : `npm ci`, `format:check`, `lint`, `
 ## 11. Décisions (ADR courts)
 | Date | Décision | Alternative écartée | Raison |
 |---|---|---|---|
+| 2026-12-24 | Classes : Bot central + modules qui implémentent `Module`, services injectés (exigence du propriétaire) | fonctions `register(ctx)` | modules indépendants, testables avec des doubles, ajout d'une fonctionnalité sans toucher aux autres |
 | 2026-12-24 | discord.js + node-cron, TypeScript | Python (discord.py) | même stack que le portfolio, client Gateway mature |
 | 2026-12-24 | Compte de service Google, agenda partagé en lecture | OAuth + refresh token | pas d'expiration, pas d'écran de consentement, lecture seule par construction |
 | 2026-12-24 | systemd + journald | pm2 | déjà sur la machine, aucune dépendance |
