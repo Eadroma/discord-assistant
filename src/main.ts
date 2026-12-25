@@ -3,6 +3,8 @@ import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
 import { ContactNotifier } from './modules/ContactNotifier.js';
+import { GitHubRecap } from './modules/GitHubRecap.js';
+import { GitHubRestClient } from './services/GitHubClient.js';
 import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
 
@@ -34,6 +36,25 @@ export function contactModule(
   });
 }
 
+/** Module récap GitHub si sa section de config existe, sinon `undefined` (module non enregistré). */
+export function githubModule(
+  config: Pick<Config, 'github'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+): GitHubRecap | undefined {
+  if (!config.github) return undefined;
+  return new GitHubRecap({
+    github: new GitHubRestClient({
+      username: config.github.username,
+      token: config.github.token,
+      logger: logger.child('github'),
+    }),
+    messenger,
+    config: config.github,
+    logger: logger.child('github-recap'),
+  });
+}
+
 /**
  * Racine de composition : config → services → Bot → modules → start().
  * Seul fichier qui instancie des implémentations concrètes de services.
@@ -56,12 +77,12 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
     token: config.discordToken,
   });
 
-  // Modules : une ligne par fonctionnalité active, par exemple
-  //   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
-  //   if (config.github) bot.register(new GitHubRecap({ config: config.github, messenger, ... }));
+  // Modules : une ligne par fonctionnalité active (enregistrée seulement si configurée).
   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
   const contact = contactModule(config, messenger, logger);
   if (contact) bot.register(contact);
+  const github = githubModule(config, messenger, logger);
+  if (github) bot.register(github);
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {
