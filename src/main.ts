@@ -1,8 +1,38 @@
 import { Client, GatewayIntentBits } from 'discord.js';
-import { loadConfig, type Env } from './config.js';
+import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
+import { ContactNotifier } from './modules/ContactNotifier.js';
+import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
 import { CronScheduler } from './services/Scheduler.js';
+
+/**
+ * Intents Discord du client : le strict nécessaire pour les modules actifs. Guilds toujours ;
+ * GuildMessages et MessageContent (privilégié, donne le texte de tous les salons visibles)
+ * seulement si le module contact est configuré.
+ */
+export function intentsFor(config: Pick<Config, 'contact'>): GatewayIntentBits[] {
+  const intents = [GatewayIntentBits.Guilds];
+  if (config.contact) {
+    intents.push(GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent);
+  }
+  return intents;
+}
+
+/** Module contact si sa section de config existe, sinon `undefined` (module non enregistré). */
+export function contactModule(
+  config: Pick<Config, 'contact' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+): ContactNotifier | undefined {
+  if (!config.contact) return undefined;
+  return new ContactNotifier({
+    messenger,
+    config: config.contact,
+    timezone: config.timezone,
+    logger: logger.child('contact'),
+  });
+}
 
 /**
  * Racine de composition : config → services → Bot → modules → start().
@@ -12,12 +42,7 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   const config = loadConfig(env, logger.child('config'));
 
   const client = new Client({
-    // Le strict nécessaire : serveurs, messages des salons, et leur contenu (intent privilégié).
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-    ],
+    intents: intentsFor(config),
     allowedMentions: { parse: [] },
   });
   const scheduler = new CronScheduler({
@@ -34,7 +59,9 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   // Modules : une ligne par fonctionnalité active, par exemple
   //   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
   //   if (config.github) bot.register(new GitHubRecap({ config: config.github, messenger, ... }));
-  // (aucun module pour l'instant)
+  const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
+  const contact = contactModule(config, messenger, logger);
+  if (contact) bot.register(contact);
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {

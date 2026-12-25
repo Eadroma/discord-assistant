@@ -5,6 +5,8 @@ export type Env = Readonly<Record<string, string | undefined>>;
 
 export interface ContactConfig {
   readonly channelId: string;
+  /** Id du webhook du formulaire : seuls ses messages sont transférés. */
+  readonly webhookId: string;
 }
 
 export interface GitHubConfig {
@@ -100,9 +102,10 @@ export function loadConfig(env: Env, logger: Logger): Config {
     throw new ConfigError("TZ n'est pas un fuseau horaire IANA valide");
   const stateDir = read('STATE_DIR') ?? DEFAULTS.STATE_DIR;
 
-  const contactVars = section('contact', ['CONTACT_CHANNEL_ID']);
+  const contactVars = section('contact', ['CONTACT_CHANNEL_ID', 'CONTACT_WEBHOOK_ID']);
   const contact: ContactConfig | undefined = contactVars && {
     channelId: snowflake('CONTACT_CHANNEL_ID', contactVars.CONTACT_CHANNEL_ID),
+    webhookId: snowflake('CONTACT_WEBHOOK_ID', contactVars.CONTACT_WEBHOOK_ID),
   };
 
   const githubVars = section('github', ['GITHUB_USERNAME', 'GITHUB_TOKEN']);
