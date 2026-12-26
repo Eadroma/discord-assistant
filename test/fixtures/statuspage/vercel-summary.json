@@ -1,0 +1,57 @@
+{
+  "page": {
+    "id": "lvglq8h0mdyh",
+    "name": "Vercel",
+    "url": "https://www.vercel-status.com"
+  },
+  "components": [
+    {
+      "id": "7ckq6xr6nsbv",
+      "name": "Builds",
+      "status": "operational",
+      "group_id": "47ltvgp4g9fb",
+      "group": false
+    },
+    {
+      "id": "pgvldl1nj3pn",
+      "name": "Builds",
+      "status": "operational",
+      "group_id": "97734y7cq19g",
+      "group": false
+    },
+    {
+      "id": "b6cvk63t98ky",
+      "name": "CDG1 - Paris, France, Europe",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
+      "id": "47ltvgp4g9fb",
+      "name": "Build & Deploy",
+      "status": "operational",
+      "group_id": null,
+      "group": true
+    },
+    {
+      "id": "j7g76bfzc8hw",
+      "name": "CDN",
+      "status": "operational",
+      "group_id": null,
+      "group": true
+    },
+    {
+      "id": "97734y7cq19g",
+      "name": "Secure Compute",
+      "status": "operational",
+      "group_id": null,
+      "group": true
+    }
+  ],
+  "incidents": [],
+  "scheduled_maintenances": [],
+  "status": {
+    "indicator": "none",
+    "description": "All Systems Operational"
+  }
+}
