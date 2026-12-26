@@ -7,8 +7,8 @@
 ## 1. Le projet en 5 lignes
 - **Problème résolu :** le propriétaire ne voit pas à temps les messages du formulaire de contact de son portfolio (arrivés par webhook dans un salon Discord), et veut un point quotidien sur son activité GitHub et sa journée.
 - **Pour qui :** une seule personne, le propriétaire du bot. N'importe qui peut l'installer pour soi avec sa propre configuration.
-- **Ce que fait le produit :** un bot Discord qui envoie en message privé (1) chaque nouveau message d'un salon surveillé, (2) un récap quotidien de l'activité GitHub d'un compte, (3) chaque matin, les événements du jour d'un Google Agenda.
-- **Hors périmètre :** commandes slash, base de données, interface web, écriture sur GitHub ou dans l'agenda, plusieurs utilisateurs.
+- **Ce que fait le produit :** un bot Discord qui envoie en message privé (1) chaque nouveau message d'un salon surveillé, (2) un récap quotidien de l'activité GitHub d'un compte, (3) chaque matin, les événements du jour d'un Google Agenda, (4) les nouvelles alertes Dependabot, les pannes des sites et les incidents GitHub, Discord et Vercel, (5) un bilan de la semaine et un bilan des PR des agents. Il écrit aussi les alertes CI et PR dans un salon privé, et répond à `/pr`, réservée au propriétaire, en éphémère.
+- **Hors périmètre :** commandes pour d'autres que le propriétaire, base de données, interface web, écriture sur GitHub ou dans l'agenda, plusieurs utilisateurs.
 - **État :** nouveau (lancé le 2026-12-24).
 
 ## 2. Comment ça marche
@@ -16,23 +16,48 @@
             ┌──────────────────────── Bot (src/core/Bot.ts) ────────────────────────┐
 Discord ──▶ │ client discord.js · cycle de vie · répartit les événements aux modules │
 Gateway     │ planifie les tâches des modules via Scheduler · isole leurs erreurs     │
-            └───────┬──────────────────────┬──────────────────────┬──────────────────┘
-                    ▼                      ▼                      ▼
-             ContactNotifier          GitHubRecap            CalendarRecap      (src/modules/, implémentent Module)
-             │ OwnerMessenger         │ GitHubClient          │ CalendarClient
-             │ StateStore             │ OwnerMessenger        │ OwnerMessenger
-                    ▼                      ▼                      ▼
-             DM au propriétaire     API GitHub (lecture)   Google Calendar (lecture)
+            │ enregistre les commandes slash sur DISCORD_GUILD_ID · propriétaire seul │
+            └───────────────────────────────────┬────────────────────────────────────┘
+                                                ▼
+                          modules (src/modules/, implémentent Module)
 ```
+| Module | Services reçus | Sortie |
+|---|---|---|
+| ContactNotifier | historique du salon, StateStore, DailyCounters | DM |
+| GitHubRecap | GitHubClient, RepoActivityClient, DailyCounters | DM |
+| CalendarRecap | CalendarClient | DM |
+| DependabotAlerts | DependabotClient, StateStore | DM |
+| SiteMonitor | StatusClient, SiteProber, StateStore, DailyCounters | DM |
+| ServiceIncidents | StatusPageClient, StateStore | DM |
+| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore | ChannelMessenger (salon d'alertes privé) |
+| PendingPrs (`/pr`) | PullRequestClient | réponse éphémère |
+| AgentsWeeklyReport | PullRequestClient | DM |
+| WeeklyReport | DailyCounters | DM |
+| BotHealth | GitHubTokenClient, StateStore | DM |
+
+Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonFileStateStore` et un seul `DailyCounters` sont créés dans `main.ts` et partagés ; un seul `PullRequestClient` sert à `/pr`, aux alertes et au bilan des agents.
 1. `src/index.ts` (point d'entrée, compilé en `dist/index.js`) crée le logger et appelle `main()`. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services (hors `ConsoleLogger` dans `index.ts`, pour journaliser un échec de démarrage).
-2. `Bot.start()` : pour chaque module, appelle d'abord `start()` ; s'il échoue, le module est désactivé (journalisé « module <nom> désactivé », ni tâches, ni événements, pas de `stop()`) et les autres démarrent normalement ; s'il réussit, planifie ses `tasks` via `Scheduler` (nom `module:tâche`) et l'ajoute à la répartition. Ensuite, abonne une seule fois chaque événement Discord écouté par au moins un module actif (`ready` d'un module = événement discord.js `clientReady`), puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules actifs dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token }` ; `client` est l'interface `BotClient` (`on`, `once`, `login`, `destroy`) que `Client` satisfait.
+2. `Bot.start()` : pour chaque module, appelle d'abord `start()` ; s'il échoue, le module est désactivé (journalisé « module <nom> désactivé », ni tâches, ni événements, pas de `stop()`) et les autres démarrent normalement ; s'il réussit, planifie ses `tasks` via `Scheduler` (nom `module:tâche`) et l'ajoute à la répartition. Ensuite, abonne une seule fois chaque événement Discord écouté par au moins un module actif (`ready` d'un module = événement discord.js `clientReady`), puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules actifs dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token, ownerUserId, guildId? }` ; `client` est l'interface `BotClient` que `Client` satisfait. Si un module a des commandes, `Bot.start()` exige `guildId` et `ownerUserId` (sinon `ConfigError`), puis enregistre toutes les commandes sur ce serveur en un appel. `main.ts` n'enregistre `PendingPrs` que si `DISCORD_GUILD_ID` est posé et la section github présente.
 3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
 4. Les fonctions de mise en forme sont pures (`src/format/*.ts`) et testées sans réseau.
-5. Une erreur dans un module (gestionnaire d'événement, tâche, `start()` ou `stop()`) est journalisée avec le nom du module et celui de l'événement ou de la tâche ; les autres modules continuent. Le `Logger` n'accepte qu'un message et un contexte plat de scalaires (jamais d'objet Discord).
+5. Commandes slash : le Bot vérifie que l'auteur est `OWNER_USER_ID` avant d'appeler le module (sinon réponse éphémère « Commande réservée »). Un module à commande répond d'abord par un `deferReply` éphémère, puis par `editReply` avec `allowedMentions: { parse: [] }` ; une erreur donne la réponse éphémère générique du Bot, sans détail.
+6. Une erreur dans un module (gestionnaire d'événement, tâche, `start()` ou `stop()`) est journalisée avec le nom du module et celui de l'événement ou de la tâche ; les autres modules continuent. Le `Logger` n'accepte qu'un message et un contexte plat de scalaires (jamais d'objet Discord).
 
 Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
 
-Données : rien n'est stocké hors de `STATE_DIR/state.json` (id du dernier message de contact traité, jamais de contenu). Le contenu des messages n'est jamais journalisé.
+Données : rien n'est stocké hors de `STATE_DIR/state.json`, jamais de contenu de message. Chaque module garde son propre préfixe de clé :
+
+| Clé | Module | Contenu |
+|---|---|---|
+| `lastContactMessageId` | ContactNotifier | id du dernier message traité |
+| `dependabotSeenAlerts`, `dependabotLastError` | DependabotAlerts | alertes déjà signalées (`propriétaire/dépôt#n`), dernier code d'erreur |
+| `sites:list`, `sites:state` | SiteMonitor | liste des sites, état haut/bas |
+| `ciPrAlertsRuns`, `ciPrAlertsPrs` | CiPrAlerts | runs en échec et têtes de PR déjà signalés |
+| `weekly:YYYY-MM-DD` | DailyCounters (bilan de la semaine) | nombres, noms de dépôts, ids de sites ; 14 jours |
+| `reportedIncidents.<service>` | ServiceIncidents | ids des incidents déjà signalés |
+| `health:token-expiration:<date>` | BotHealth | dernier rappel d'expiration envoyé |
+
+Le contenu des messages n'est jamais journalisé.
 
 ## 3. Stack et versions
 | Élément | Choix | Version | Pourquoi |
@@ -63,6 +88,9 @@ src/
     Logger.ts                # interface Logger (info, warn, error, child) + ConsoleLogger (stdout/stderr → journald)
   services/
     OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
+    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi)
+    PullRequestClient.ts     # interface + GitHubPullRequestClient (PR ouvertes, CI, relectures, PR fermées)
+    DailyCounters.ts         # compteurs quotidiens du bilan de la semaine, sur StateStore
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
     StateStore.ts            # interface + JsonFileStateStore (écriture atomique)
     GitHubClient.ts          # interface + GitHubRestClient (fetch)
@@ -72,6 +100,10 @@ src/
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
     BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec)
+    DependabotAlerts.ts, SiteMonitor.ts, ServiceIncidents.ts, WeeklyReport.ts
+    CiPrAlerts.ts            # alertes CI et PR dans le salon ALERTS_CHANNEL_ID
+    PendingPrs.ts            # commande /pr
+    AgentsWeeklyReport.ts    # bilan hebdomadaire des PR des agents (AGENT_PR_MARKER)
   format/health.ts           # texte du DM de BotHealth : noms de modules, noms de variables, codes SAFE_CODE
   format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé)
 test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
@@ -85,6 +117,7 @@ export interface Module {
   readonly name: string;
   readonly events?: Partial<ModuleEvents>;      // { messageCreate(m: Message), ready() }, chacun → Promise<void>
   readonly tasks?: readonly ScheduledTask[];   // { name, cron, run(): Promise<void> }
+  readonly commands?: readonly SlashCommand[]; // { data, execute(interaction) } : exige DISCORD_GUILD_ID
   start?(): Promise<void>;
   stop?(): Promise<void>;
 }
@@ -120,7 +153,9 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 
 ## 9. Zones sensibles (avis humain)
 - Secrets (jeton du bot, jeton GitHub, clé du compte de service Google) : uniquement dans `/etc/discord-assistant/env` et `/etc/discord-assistant/google-sa.json` sur le serveur (mode 600, propriétaire = utilisateur du service). Saisis par le propriétaire, jamais par un agent.
-- Jeton GitHub : fine-grained, en lecture seule, limité aux dépôts voulus, avec une date d'expiration. Permissions de dépôt : Metadata, Contents (`compare`) et Pull requests (`pulls`) en lecture ; permission de compte Events en lecture pour les événements privés. Jamais un jeton classique avec le scope `repo`.
+- Jeton GitHub : fine-grained, en lecture seule, limité aux dépôts voulus, avec une date d'expiration. Permissions de dépôt, toutes en lecture : Metadata, Contents (`compare`), Pull requests (`pulls`, relectures), Checks (check runs), Commit statuses, Actions (runs de `main`) et Dependabot alerts ; permission de compte Events en lecture pour les événements privés. Aucun droit d'écriture. Jamais un jeton classique avec le scope `repo`.
+- Salon d'alertes (`ALERTS_CHANNEL_ID`) : privé, seuls le propriétaire et le bot y ont accès (les alertes citent dépôts, titres et commits). Le bot n'y a que Voir le salon et Envoyer des messages. Des dépôts privés dans `ALERTS_REPOS` seulement dans ce cas.
+- Invitation du bot : scopes `bot` et `applications.commands`, permissions View Channels et Read Message History ; Send Messages seulement sur le salon d'alertes.
 - Rendre le dépôt public : après relecture Sécurité de tout l'historique, décision du propriétaire.
 - Contenu des messages de contact (nom, e-mail, téléphone) : transféré en DM au propriétaire uniquement, jamais journalisé ni stocké.
 
@@ -146,3 +181,7 @@ Prettier ignore les `*.md` (tableaux alignés à la main).
 | 2026-12-24 | Fichier JSON pour l'état | SQLite | une seule valeur à garder |
 | 2026-12-24 | Fonctionnalités optionnelles selon la config | tout obligatoire | installable par d'autres (vitrine) |
 | 2026-12-24 | Récap agenda 07:30, récap GitHub 21:00 (Europe/Paris), modifiables par variable | — | proposition, à changer sans code |
+| 2026-12-26 | Commandes slash réservées à `OWNER_USER_ID`, sur un seul serveur (`DISCORD_GUILD_ID`), réponses éphémères | commandes globales | un seul utilisateur, aucune réponse visible des autres |
+| 2026-12-26 | Bilan de la semaine du dimanche précédent au samedi (décision du PO) | inclure le dimanche du bilan | le récap de 21 h du dimanche n'est pas enregistré à 20 h : chaque récap compte une fois |
+| 2026-12-26 | Disponibilité arrondie à l'inférieur, en dixièmes entiers (décision du PO) | arrondi au plus proche | même valeur que `/api/history` d'eadroma-dev ; « 100,0 % » seulement sans échec |
+| 2026-12-26 | `AGENT_PR_MARKER` d'au moins 8 caractères, refusé au chargement sinon | accepter toute valeur | un marqueur vide ferait compter toutes les PR |

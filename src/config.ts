@@ -19,6 +19,19 @@ export interface GitHubConfig {
   readonly dependabotCron: string;
   /** Contrôle de l'expiration du jeton par BotHealth (`HEALTH_CRON`). */
   readonly healthCron: string;
+  /** Bilan hebdomadaire des PR des agents (`AGENTS_REPORT_CRON`). */
+  readonly agentsCron: string;
+  /** Texte qui signe une PR d'agent dans sa description (`AGENT_PR_MARKER`). */
+  readonly agentMarker: string;
+}
+
+export interface AlertsConfig {
+  /** Salon des alertes CI et PR (`ALERTS_CHANNEL_ID`) : doit être privé. */
+  readonly channelId: string;
+  /** Dépôts surveillés, `propriétaire/nom` (`ALERTS_REPOS`), 1 à {@link MAX_ALERT_REPOS}. */
+  readonly repos: readonly string[];
+  /** Fréquence d'interrogation (`ALERTS_POLL_CRON`). */
+  readonly cron: string;
 }
 
 export interface SitesConfig {
@@ -54,15 +67,19 @@ export interface IncompleteSection {
 export interface Config {
   readonly discordToken: string;
   readonly ownerUserId: string;
+  /** Serveur des commandes slash (`DISCORD_GUILD_ID`) ; absent = aucune commande (pas de `/pr`). */
+  readonly guildId: string | undefined;
   readonly timezone: string;
   readonly stateDir: string;
   readonly contact: ContactConfig | undefined;
   readonly github: GitHubConfig | undefined;
   readonly calendar: CalendarConfig | undefined;
   readonly sites: SitesConfig | undefined;
+  /** Alertes CI et PR dans un salon : il faut aussi la section github (même jeton). */
+  readonly alerts: AlertsConfig | undefined;
   /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
   readonly incidents: IncidentsConfig;
-  /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github ou contact est configuré. */
+  /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github, contact ou sites est configuré. */
   readonly weekly: WeeklyConfig;
   /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
   readonly incomplete: readonly IncompleteSection[];
@@ -78,7 +95,20 @@ export const DEFAULTS = {
   DEPENDABOT_CRON: '0 9 * * *',
   INCIDENTS_CRON: '*/15 * * * *',
   WEEKLY_CRON: '0 20 * * 0',
+  ALERTS_POLL_CRON: '* * * * *',
+  AGENTS_REPORT_CRON: '0 9 * * 1',
 } as const;
+
+/** Marqueur par défaut d'une PR d'agent : la ligne d'attribution de Claude Code. */
+export const DEFAULT_AGENT_PR_MARKER = 'Generated with [Claude Code]';
+/**
+ * Longueur minimale de `AGENT_PR_MARKER` : un marqueur vide ou trop court ferait compter presque
+ * toutes les PR fermées (`body.includes('')` vaut toujours vrai).
+ */
+export const MIN_AGENT_MARKER_LENGTH = 8;
+/** Dépôts au plus dans `ALERTS_REPOS` (même plafond que CiPrAlerts, qui le revérifie). */
+export const MAX_ALERT_REPOS = 10;
+const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 
 /**
  * Erreur de configuration : le message nomme la variable, jamais sa valeur. `code` est le nom de
@@ -152,6 +182,8 @@ export function loadConfig(env: Env, logger: Logger): Config {
 
   const discordToken = required('DISCORD_TOKEN');
   const ownerUserId = snowflake('OWNER_USER_ID', required('OWNER_USER_ID'));
+  const guildValue = read('DISCORD_GUILD_ID');
+  const guildId = guildValue === undefined ? undefined : snowflake('DISCORD_GUILD_ID', guildValue);
 
   const timezone = read('TZ') ?? DEFAULTS.TZ;
   if (!isValidTimezone(timezone))
@@ -164,6 +196,8 @@ export function loadConfig(env: Env, logger: Logger): Config {
     webhookId: snowflake('CONTACT_WEBHOOK_ID', contactVars.CONTACT_WEBHOOK_ID),
   };
 
+  // Validé même sans section github : une valeur posée mais inutilisable est une erreur.
+  const marker = agentMarker(env.AGENT_PR_MARKER);
   const githubVars = section('github', ['GITHUB_USERNAME', 'GITHUB_TOKEN']);
   const github: GitHubConfig | undefined = githubVars && {
     username: githubVars.GITHUB_USERNAME,
@@ -171,6 +205,8 @@ export function loadConfig(env: Env, logger: Logger): Config {
     cron: cronExpression('GITHUB_RECAP_CRON'),
     dependabotCron: cronExpression('DEPENDABOT_CRON'),
     healthCron: cronExpression('HEALTH_CRON'),
+    agentsCron: cronExpression('AGENTS_REPORT_CRON'),
+    agentMarker: marker,
   };
 
   const calendarVars = section('calendar', [
@@ -199,22 +235,77 @@ export function loadConfig(env: Env, logger: Logger): Config {
     }
   }
 
+  // Alertes : la section a besoin du jeton GitHub. Sans section github complète, elle est
+  // incomplète (variables GitHub manquantes), pas en erreur.
+  const alertsVars = section('alerts', ['ALERTS_CHANNEL_ID', 'ALERTS_REPOS']);
+  let alerts: AlertsConfig | undefined;
+  if (alertsVars !== undefined) {
+    const channelId = snowflake('ALERTS_CHANNEL_ID', alertsVars.ALERTS_CHANNEL_ID);
+    const repos = alertRepos(alertsVars.ALERTS_REPOS);
+    const cronValue = cronExpression('ALERTS_POLL_CRON');
+    if (github === undefined) {
+      const missing = ['GITHUB_USERNAME', 'GITHUB_TOKEN'].filter(
+        (name) => read(name) === undefined,
+      );
+      logger.warn('module désactivé : configuration incomplète', {
+        module: 'alerts',
+        missing: missing.join(','),
+      });
+      incomplete.push({ module: 'alerts', missing });
+    } else {
+      alerts = { channelId, repos, cron: cronValue };
+    }
+  }
+
   const incidents: IncidentsConfig = { cron: cronExpression('INCIDENTS_CRON') };
   const weekly: WeeklyConfig = { cron: cronExpression('WEEKLY_CRON') };
 
   return {
     discordToken,
     ownerUserId,
+    guildId,
     timezone,
     stateDir,
     contact,
     github,
     calendar,
     sites,
+    alerts,
     incidents,
     weekly,
     incomplete,
   };
+}
+
+/**
+ * `AGENT_PR_MARKER` : absent = {@link DEFAULT_AGENT_PR_MARKER}. Posé mais vide (ou fait d'espaces)
+ * ou plus court que {@link MIN_AGENT_MARKER_LENGTH} : `ConfigError`, la valeur n'est pas citée.
+ */
+function agentMarker(raw: string | undefined): string {
+  if (raw === undefined) return DEFAULT_AGENT_PR_MARKER;
+  const marker = raw.trim();
+  if (marker.length < MIN_AGENT_MARKER_LENGTH) {
+    throw new ConfigError(
+      'AGENT_PR_MARKER',
+      `AGENT_PR_MARKER doit faire au moins ${String(MIN_AGENT_MARKER_LENGTH)} caractères`,
+    );
+  }
+  return marker;
+}
+
+/** `ALERTS_REPOS` : 1 à {@link MAX_ALERT_REPOS} dépôts `propriétaire/nom`, séparés par des virgules. */
+function alertRepos(raw: string): string[] {
+  const repos = raw
+    .split(',')
+    .map((repo) => repo.trim())
+    .filter((repo) => repo !== '');
+  if (repos.length === 0 || repos.length > MAX_ALERT_REPOS || !repos.every((r) => REPO.test(r))) {
+    throw new ConfigError(
+      'ALERTS_REPOS',
+      `ALERTS_REPOS : 1 à ${String(MAX_ALERT_REPOS)} dépôts propriétaire/nom, séparés par des virgules`,
+    );
+  }
+  return repos;
 }
 
 function isValidTimezone(timezone: string): boolean {

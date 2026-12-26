@@ -1,5 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadConfig, type Env } from '../src/config.js';
+import {
+  ConfigError,
+  DEFAULT_AGENT_PR_MARKER,
+  DEFAULTS,
+  loadConfig,
+  type Env,
+} from '../src/config.js';
 import { ConsoleLogger, describeError } from '../src/core/Logger.js';
 import { main } from '../src/main.js';
 import { FakeLogger } from './doubles/FakeLogger.js';
@@ -21,12 +28,14 @@ describe('loadConfig', () => {
     expect(config).toEqual({
       discordToken: 'fake-discord-token-value',
       ownerUserId: '100000000000000001',
+      guildId: undefined,
       timezone: 'Europe/Paris',
       stateDir: './state',
       contact: undefined,
       github: undefined,
       calendar: undefined,
       sites: undefined,
+      alerts: undefined,
       incidents: { cron: '*/15 * * * *' },
       weekly: { cron: '0 20 * * 0' },
       incomplete: [],
@@ -59,6 +68,8 @@ describe('loadConfig', () => {
       cron: '0 21 * * *',
       dependabotCron: '0 9 * * *',
       healthCron: '0 9 * * *',
+      agentsCron: '0 9 * * 1',
+      agentMarker: 'Generated with [Claude Code]',
     });
     expect(config.sites).toEqual({
       url: 'https://status.example.invalid/api/status',
@@ -132,6 +143,10 @@ describe('loadConfig', () => {
 
   const GITHUB = { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' };
   const SITES = { STATUS_URL: 'https://status.example.invalid/api/status' };
+  const ALERTS = {
+    ALERTS_CHANNEL_ID: '600000000000000006',
+    ALERTS_REPOS: 'octo-user/demo-a,octo-user/demo-b',
+  };
 
   it.each<[string, Env]>([
     ['DEPENDABOT_CRON', GITHUB],
@@ -139,6 +154,8 @@ describe('loadConfig', () => {
     ['SITES_CRON', SITES],
     ['INCIDENTS_CRON', {}],
     ['WEEKLY_CRON', {}],
+    ['AGENTS_REPORT_CRON', GITHUB],
+    ['ALERTS_POLL_CRON', { ...GITHUB, ...ALERTS }],
   ])('refuse un %s invalide en nommant la variable, sans sa valeur', (name, section) => {
     const invalid = 'valeur-cron-invalide';
     let thrown: unknown;
@@ -238,6 +255,232 @@ describe('loadConfig', () => {
   it('refuse un fuseau horaire inconnu', () => {
     expect(() => load({ ...BASE, TZ: 'Mars/Olympus' })).toThrow('TZ');
   });
+
+  it.each(['Mars/Olympus', 'Europe/Pariss', 'UTC+2'])(
+    'TZ invalide (%s) : ConfigError au chargement, avant tout module',
+    (tz) => {
+      let thrown: unknown;
+      try {
+        load({ ...BASE, ...GITHUB, TZ: tz });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ConfigError);
+      expect((thrown as ConfigError).code).toBe('TZ');
+      expect((thrown as Error).message).not.toContain(tz);
+    },
+  );
+
+  it.each([
+    [
+      'espaces autour',
+      '  https://status.example.invalid/api/status  ',
+      'https://status.example.invalid/api/status',
+    ],
+    [
+      'majuscules',
+      'HTTPS://STATUS.EXAMPLE.INVALID/API/STATUS',
+      'HTTPS://STATUS.EXAMPLE.INVALID/API/STATUS',
+    ],
+    [
+      'port :443',
+      'https://status.example.invalid:443/api/status',
+      'https://status.example.invalid:443/api/status',
+    ],
+  ])('STATUS_URL acceptée (%s) : section sites active', (_label, url, kept) => {
+    const { config, logger } = load({ ...BASE, STATUS_URL: url });
+    expect(config.sites).toEqual({ url: kept, cron: '*/5 * * * *' });
+    expect(config.incomplete).toEqual([]);
+    expect(logger.byLevel('warn')).toEqual([]);
+  });
+});
+
+describe('loadConfig : DISCORD_GUILD_ID', () => {
+  it('absent : undefined ; posé : contrôlé comme un snowflake, valeur jamais citée', () => {
+    expect(load(BASE).config.guildId).toBeUndefined();
+    expect(load({ ...BASE, DISCORD_GUILD_ID: ' 400000000000000004 ' }).config.guildId).toBe(
+      '400000000000000004',
+    );
+    for (const bad of ['1234', '1000000000000000000001', 'serveur-factice']) {
+      let thrown: unknown;
+      try {
+        load({ ...BASE, DISCORD_GUILD_ID: bad });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ConfigError);
+      expect((thrown as ConfigError).code).toBe('DISCORD_GUILD_ID');
+      expect((thrown as Error).message).not.toContain(bad);
+    }
+  });
+});
+
+describe('loadConfig : AGENTS_REPORT_CRON et AGENT_PR_MARKER', () => {
+  const GITHUB = { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' };
+
+  it('valeurs par défaut, puis personnalisées', () => {
+    expect(load({ ...BASE, ...GITHUB }).config.github).toMatchObject({
+      agentsCron: '0 9 * * 1',
+      agentMarker: 'Generated with [Claude Code]',
+    });
+    expect(
+      load({
+        ...BASE,
+        ...GITHUB,
+        AGENTS_REPORT_CRON: '0 8 * * 2',
+        AGENT_PR_MARKER: '  <!-- agent-factice -->  ',
+      }).config.github,
+    ).toMatchObject({ agentsCron: '0 8 * * 2', agentMarker: '<!-- agent-factice -->' });
+  });
+
+  it.each(['', '   ', 'agent', '1234567'])(
+    'AGENT_PR_MARKER vide ou trop court (%j) : ConfigError, même sans section github',
+    (marker) => {
+      for (const env of [
+        { ...BASE, ...GITHUB, AGENT_PR_MARKER: marker },
+        { ...BASE, AGENT_PR_MARKER: marker },
+      ]) {
+        let thrown: unknown;
+        try {
+          load(env);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(ConfigError);
+        expect((thrown as ConfigError).code).toBe('AGENT_PR_MARKER');
+      }
+    },
+  );
+
+  it('8 caractères suffisent', () => {
+    expect(
+      load({ ...BASE, ...GITHUB, AGENT_PR_MARKER: '12345678' }).config.github?.agentMarker,
+    ).toBe('12345678');
+  });
+});
+
+describe('loadConfig : section alerts', () => {
+  const GITHUB = { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' };
+  const ALERTS = {
+    ALERTS_CHANNEL_ID: '600000000000000006',
+    ALERTS_REPOS: ' octo-user/demo-a , octo-user/demo.b,, ',
+  };
+
+  it('avec github : salon, dépôts (espaces et vides retirés) et cron par défaut', () => {
+    expect(load({ ...BASE, ...GITHUB, ...ALERTS }).config.alerts).toEqual({
+      channelId: '600000000000000006',
+      repos: ['octo-user/demo-a', 'octo-user/demo.b'],
+      cron: '* * * * *',
+    });
+    expect(
+      load({ ...BASE, ...GITHUB, ...ALERTS, ALERTS_POLL_CRON: '*/2 * * * *' }).config.alerts?.cron,
+    ).toBe('*/2 * * * *');
+  });
+
+  it('absente : undefined, sans avertissement', () => {
+    const { config, logger } = load({ ...BASE, ...GITHUB, ALERTS_POLL_CRON: '*/2 * * * *' });
+    expect(config.alerts).toBeUndefined();
+    expect(logger.byLevel('warn')).toEqual([]);
+  });
+
+  it('sans github : section incomplète qui nomme les variables GitHub manquantes', () => {
+    const { config, logger } = load({ ...BASE, ...ALERTS, GITHUB_USERNAME: 'fake-user' });
+    expect(config.alerts).toBeUndefined();
+    expect(config.incomplete).toEqual([
+      { module: 'github', missing: ['GITHUB_TOKEN'] },
+      { module: 'alerts', missing: ['GITHUB_TOKEN'] },
+    ]);
+    expect(logger.byLevel('warn').map((e) => e.context)).toContainEqual({
+      module: 'alerts',
+      missing: 'GITHUB_TOKEN',
+    });
+    expect(JSON.stringify(logger.entries)).not.toContain('octo-user');
+    expect(load({ ...BASE, ...ALERTS }).config.incomplete).toEqual([
+      { module: 'alerts', missing: ['GITHUB_USERNAME', 'GITHUB_TOKEN'] },
+    ]);
+  });
+
+  it('une seule des deux variables : section incomplète', () => {
+    const { config } = load({ ...BASE, ...GITHUB, ALERTS_CHANNEL_ID: '600000000000000006' });
+    expect(config.alerts).toBeUndefined();
+    expect(config.incomplete).toEqual([{ module: 'alerts', missing: ['ALERTS_REPOS'] }]);
+  });
+
+  it.each([
+    ['aucun dépôt', ' , ,'],
+    ['onze dépôts', Array.from({ length: 11 }, (_, i) => `octo-user/r${String(i)}`).join(',')],
+    ['sans propriétaire', 'demo-a'],
+    ['chemin', 'octo-user/../secret'],
+    ['url', 'https://github.com/octo-user/demo-a'],
+    ['trois segments', 'octo-user/demo-a/extra'],
+  ])('ALERTS_REPOS invalide (%s) : ConfigError sans la valeur', (_label, repos) => {
+    let thrown: unknown;
+    try {
+      load({ ...BASE, ...GITHUB, ...ALERTS, ALERTS_REPOS: repos });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as ConfigError).code).toBe('ALERTS_REPOS');
+    expect((thrown as Error).message).not.toContain('octo-user');
+  });
+
+  it('dix dépôts : accepté', () => {
+    const repos = Array.from({ length: 10 }, (_, i) => `octo-user/r${String(i)}`);
+    expect(
+      load({ ...BASE, ...GITHUB, ...ALERTS, ALERTS_REPOS: repos.join(',') }).config.alerts?.repos,
+    ).toEqual(repos);
+  });
+
+  it('ALERTS_CHANNEL_ID invalide : ConfigError sans la valeur', () => {
+    let thrown: unknown;
+    try {
+      load({ ...BASE, ...GITHUB, ...ALERTS, ALERTS_CHANNEL_ID: 'salon-factice' });
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as ConfigError).code).toBe('ALERTS_CHANNEL_ID');
+    expect((thrown as Error).message).not.toContain('salon-factice');
+  });
+});
+
+/** Les six sections facultatives et leurs variables (valeurs factices). */
+const ALL_SECTIONS = {
+  contact: { CONTACT_CHANNEL_ID: '200000000000000002', CONTACT_WEBHOOK_ID: '300000000000000003' },
+  github: { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' },
+  calendar: {
+    GOOGLE_CALENDAR_ID: 'fake-calendar-id',
+    GOOGLE_APPLICATION_CREDENTIALS: '/fake.json',
+  },
+  sites: { STATUS_URL: 'https://status.example.invalid/api/status' },
+  alerts: { ALERTS_CHANNEL_ID: '600000000000000006', ALERTS_REPOS: 'octo-user/demo-a' },
+  guild: { DISCORD_GUILD_ID: '400000000000000004' },
+} as const;
+type AnySection = keyof typeof ALL_SECTIONS;
+const NAMES = Object.keys(ALL_SECTIONS) as AnySection[];
+
+describe('loadConfig : chaque combinaison de sections', () => {
+  it.each(
+    Array.from({ length: 2 ** NAMES.length }, (_, mask) =>
+      NAMES.filter((_, bit) => (mask >> bit) & 1),
+    ).map((sections) => [sections.join('+') || 'aucune', sections] as const),
+  )('%s', (_label, sections) => {
+    const env = sections.reduce<Env>((acc, name) => ({ ...acc, ...ALL_SECTIONS[name] }), BASE);
+    const { config } = load(env);
+    const has = (name: AnySection) => sections.includes(name);
+    expect(config.contact !== undefined).toBe(has('contact'));
+    expect(config.github !== undefined).toBe(has('github'));
+    expect(config.calendar !== undefined).toBe(has('calendar'));
+    expect(config.sites !== undefined).toBe(has('sites'));
+    expect(config.alerts !== undefined).toBe(has('alerts') && has('github'));
+    expect(config.guildId !== undefined).toBe(has('guild'));
+    // Seule incomplétude possible ici : des alertes sans github.
+    expect(config.incomplete).toEqual(
+      has('alerts') && !has('github')
+        ? [{ module: 'alerts', missing: ['GITHUB_USERNAME', 'GITHUB_TOKEN'] }]
+        : [],
+    );
+  });
 });
 
 describe('ConfigError dans le journal de démarrage', () => {
@@ -254,8 +497,54 @@ describe('ConfigError dans le journal de démarrage', () => {
     expect(lines[0]).not.toContain(invalid);
   });
 
+  it('SITES_CRON invalide : arrêt au démarrage, le message ne nomme que la variable', async () => {
+    const invalid = 'cron-factice-invalide';
+    const lines: string[] = [];
+    const logger = new ConsoleLogger({ write: (_level, line) => lines.push(line) });
+    let thrown: unknown;
+    await main(
+      {
+        ...BASE,
+        STATUS_URL: 'https://status.example.invalid/api/status',
+        SITES_CRON: invalid,
+      },
+      logger,
+    ).catch((error: unknown) => {
+      thrown = error;
+      logger.error('démarrage impossible', { error: describeError(error) });
+    });
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as Error).message).toBe("SITES_CRON n'est pas une expression cron valide");
+    const errors = lines.filter((line) => line.includes('démarrage impossible'));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('error="ConfigError [SITES_CRON]"');
+    expect(lines.join('\n')).not.toMatch(/cron-factice|status\.example/);
+  });
+
   it.each<[string, Env]>([
     ['DISCORD_TOKEN', { ...BASE, DISCORD_TOKEN: undefined }],
+    ['DISCORD_GUILD_ID', { ...BASE, DISCORD_GUILD_ID: 'x' }],
+    ['AGENT_PR_MARKER', { ...BASE, AGENT_PR_MARKER: 'x' }],
+    [
+      'ALERTS_REPOS',
+      {
+        ...BASE,
+        GITHUB_USERNAME: 'u',
+        GITHUB_TOKEN: 't',
+        ALERTS_CHANNEL_ID: '600000000000000006',
+        ALERTS_REPOS: 'x',
+      },
+    ],
+    [
+      'ALERTS_CHANNEL_ID',
+      {
+        ...BASE,
+        GITHUB_USERNAME: 'u',
+        GITHUB_TOKEN: 't',
+        ALERTS_CHANNEL_ID: 'x',
+        ALERTS_REPOS: 'a/b',
+      },
+    ],
     ['OWNER_USER_ID', { ...BASE, OWNER_USER_ID: 'x' }],
     ['TZ', { ...BASE, TZ: 'Mars/Olympus' }],
     ['CONTACT_CHANNEL_ID', { ...BASE, CONTACT_CHANNEL_ID: 'x', CONTACT_WEBHOOK_ID: 'y' }],
@@ -286,5 +575,43 @@ describe('ConfigError dans le journal de démarrage', () => {
     expect(thrown).toBeInstanceOf(ConfigError);
     expect((thrown as ConfigError).code).toBe(name);
     expect(describeError(thrown)).toBe(`ConfigError [${name}]`);
+  });
+});
+
+describe('.env.example', () => {
+  const example = readFileSync('.env.example', 'utf8');
+  /** `NOM=valeur`, y compris les lignes commentées `# NOM=valeur`. */
+  const entries = [...example.matchAll(/^(#\s*)?([A-Z][A-Z0-9_]+)=(.*)$/gm)].map((m) => ({
+    commented: m[1] !== undefined,
+    name: m[2] ?? '',
+    value: m[3] ?? '',
+  }));
+
+  it('documente chaque variable lue par config.ts', () => {
+    const source = readFileSync('src/config.ts', 'utf8');
+    const read = new Set([...source.matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1]));
+    const documented = new Set(entries.map((e) => e.name));
+    expect([...read].filter((name) => !documented.has(name ?? ''))).toEqual([]);
+  });
+
+  it('donne les valeurs par défaut de config.ts', () => {
+    for (const [name, value] of Object.entries(DEFAULTS)) {
+      expect(entries.find((e) => e.name === name)?.value, name).toBe(value);
+    }
+    expect(entries.find((e) => e.name === 'AGENT_PR_MARKER')).toEqual({
+      commented: true,
+      name: 'AGENT_PR_MARKER',
+      value: DEFAULT_AGENT_PR_MARKER,
+    });
+  });
+
+  it('copié tel quel, il se charge sans erreur (sections vides = désactivées)', () => {
+    const env = Object.fromEntries(
+      entries.filter((e) => !e.commented).map((e) => [e.name, e.value]),
+    );
+    const { config } = load(env);
+    expect(config.incomplete).toEqual([]);
+    expect(config.alerts).toBeUndefined();
+    expect(config.guildId).toBeUndefined();
   });
 });
