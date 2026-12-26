@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BotHealth } from '../../src/modules/BotHealth.js';
+import { BotHealth, calendarDaysBetween } from '../../src/modules/BotHealth.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { TokenExpirationSource } from '../../src/services/GitHubTokenClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
@@ -53,7 +53,7 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     at(7);
     await health.checkToken();
     expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('dans 7 jours ou moins');
+    expect(messenger.sent[0]).toContain('expire dans 7 jours');
     expect(messenger.sent[0]).toContain('10 mars 2027');
 
     at(6);
@@ -63,7 +63,7 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     at(1);
     await health.checkToken();
     expect(messenger.sent).toHaveLength(2);
-    expect(messenger.sent[1]).toContain('dans moins de 24 h');
+    expect(messenger.sent[1]).toContain('expire demain');
 
     at(0.5);
     await health.checkToken();
@@ -76,7 +76,7 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     await health.checkToken();
     at(0.5);
     await health.checkToken();
-    expect(messenger.sent).toEqual([expect.stringContaining('dans moins de 24 h')]);
+    expect(messenger.sent).toEqual([expect.stringContaining('expire demain')]);
   });
 
   it('un nouveau jeton (nouvelle date) réarme les seuils', async () => {
@@ -143,4 +143,99 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     expect(messenger.sent[0]).toContain('https://github.com/settings/personal-access-tokens');
     expect(messenger.sent[0]).not.toContain('github_pat_');
   });
+
+  it('expiration 30 min après l’heure du contrôle : le DM de la veille part bien la veille', async () => {
+    // Expiration le 1er mars 2027 à 09:30 (Paris), contrôle chaque jour à 09:00 (Paris).
+    const expiration = new Date('2027-03-01T08:30:00Z');
+    const { health, messenger, setNow } = setupAt(expiration);
+    setNow('2027-02-21T08:00:00Z'); // 8 jours avant : rien
+    await health.checkToken();
+    expect(messenger.sent).toHaveLength(0);
+    setNow('2027-02-22T08:00:00Z'); // 7 jours avant
+    await health.checkToken();
+    expect(messenger.sent).toEqual([expect.stringContaining('expire dans 7 jours')]);
+    setNow('2027-02-28T08:00:00Z'); // la veille, à 24,5 h de l'échéance
+    await health.checkToken();
+    expect(messenger.sent).toHaveLength(2);
+    expect(messenger.sent[1]).toContain('expire demain');
+    setNow('2027-03-01T08:00:00Z'); // le jour même : déjà prévenu
+    await health.checkToken();
+    expect(messenger.sent).toHaveLength(2);
+  });
+
+  it('expiration déjà passée : « a expiré »', async () => {
+    const expiration = new Date('2027-03-01T08:30:00Z');
+    const { health, messenger, setNow } = setupAt(expiration);
+    setNow('2027-03-01T10:00:00Z');
+    await health.checkToken();
+    expect(messenger.sent[0]).toContain('a expiré');
+  });
+
+  it('DM en échec : journal avec le code, seuil non mémorisé, renvoyé au contrôle suivant', async () => {
+    let fail = true;
+    const messenger = {
+      sent: [] as string[],
+      send(text: string) {
+        if (fail) return Promise.reject(Object.assign(new Error(FAKE_SECRET), { code: 50007 }));
+        this.sent.push(text);
+        return Promise.resolve();
+      },
+    };
+    const logger = new FakeLogger();
+    const health = new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      logger,
+      token: {
+        source: { tokenExpiration: () => Promise.resolve(EXPIRATION) },
+        state: new InMemoryStateStore(),
+        cron: '0 9 * * *',
+        timezone: 'Europe/Paris',
+        now: () => new Date(EXPIRATION.getTime() - 7 * DAY),
+      },
+    });
+    await health.checkToken();
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: '50007' }]);
+    expect(JSON.stringify(logger.entries)).not.toContain(FAKE_SECRET);
+    fail = false;
+    await health.checkToken();
+    expect(messenger.sent).toHaveLength(1);
+  });
 });
+
+describe('calendarDaysBetween', () => {
+  it.each([
+    ['2027-03-01T08:00:00Z', '2027-03-01T22:30:00Z', 0],
+    ['2027-03-01T08:00:00Z', '2027-03-01T23:30:00Z', 1], // 00:30 le 2 mars à Paris
+    ['2027-02-28T08:00:00Z', '2027-03-01T08:30:00Z', 1],
+    ['2027-03-27T08:00:00Z', '2027-03-29T08:00:00Z', 2], // passage à l'heure d'été
+  ])('%s → %s : %i', (from, to, days) => {
+    expect(calendarDaysBetween(new Date(from), new Date(to), 'Europe/Paris')).toBe(days);
+  });
+});
+
+function setupAt(expiration: Date) {
+  const messenger = new FakeMessenger();
+  let now = new Date(0);
+  const health = new BotHealth({
+    messenger,
+    disabledModules: () => [],
+    incomplete: [],
+    logger: new FakeLogger(),
+    token: {
+      source: { tokenExpiration: () => Promise.resolve(expiration) },
+      state: new InMemoryStateStore(),
+      cron: '0 9 * * *',
+      timezone: 'Europe/Paris',
+      now: () => now,
+    },
+  });
+  return {
+    health,
+    messenger,
+    setNow: (iso: string) => {
+      now = new Date(iso);
+    },
+  };
+}

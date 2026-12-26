@@ -34,10 +34,14 @@ function code(text: string): string {
 /** Seuil d'alerte d'expiration du jeton GitHub : 7 jours, puis la veille. */
 export type TokenThreshold = 7 | 1;
 
-/** Texte du DM d'expiration du jeton : la date, et où le renouveler. Jamais une partie du jeton. */
+/**
+ * Texte du DM d'expiration du jeton : quand (en jours du calendrier), la date, et où le renouveler.
+ * Jamais une partie du jeton.
+ */
 export function formatTokenExpiration(
   expiration: Date,
-  threshold: TokenThreshold,
+  days: number,
+  expired: boolean,
   timezone: string,
 ): string {
   const date = new Intl.DateTimeFormat('fr-FR', {
@@ -45,10 +49,16 @@ export function formatTokenExpiration(
     timeStyle: 'short',
     timeZone: timezone,
   }).format(expiration);
-  const when = threshold === 7 ? 'dans 7 jours ou moins' : 'dans moins de 24 h';
+  const when = expired
+    ? 'a expiré'
+    : days <= 0
+      ? "expire aujourd'hui"
+      : days === 1
+        ? 'expire demain'
+        : `expire dans ${String(days)} jours`;
   return [
-    `**Jeton GitHub du bot : expiration ${when}**`,
-    `Il expire le ${date}. Après cette date, le récap GitHub s'arrête.`,
+    `**Jeton GitHub du bot : ${when}**`,
+    `${expired ? 'Il a expiré' : 'Il expire'} le ${date}. Sans jeton valide, le récap GitHub s'arrête.`,
     'Crée un nouveau jeton sur <https://github.com/settings/personal-access-tokens>, remplace `GITHUB_TOKEN` sur la VM, puis redémarre le service.',
   ].join('\n');
 }

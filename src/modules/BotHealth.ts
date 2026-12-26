@@ -1,6 +1,6 @@
 import type { IncompleteSection } from '../config.js';
 import type { DisabledModule } from '../core/Bot.js';
-import type { Logger } from '../core/Logger.js';
+import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
 import {
   formatHealthReport,
@@ -23,6 +23,15 @@ export interface TokenCheckDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Nombre de jours du calendrier (fuseau `timezone`) de `from` à `to` : 0 le jour même, 1 la veille. */
+export function calendarDaysBetween(from: Date, to: Date, timezone: string): number {
+  const day = (date: Date) => {
+    const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(date);
+    return Date.parse(`${ymd}T00:00:00Z`);
+  };
+  return Math.round((day(to) - day(from)) / DAY_MS);
+}
 
 export interface BotHealthDeps {
   readonly messenger: OwnerMessenger;
@@ -79,14 +88,25 @@ export class BotHealth implements Module {
       return;
     }
     if (expiration === null) return;
-    const left = expiration.getTime() - (this.token.now ?? (() => new Date()))().getTime();
-    const threshold: TokenThreshold | undefined =
-      left <= DAY_MS ? 1 : left <= 7 * DAY_MS ? 7 : undefined;
+    const now = (this.token.now ?? (() => new Date()))();
+    // En jours du calendrier dans le fuseau : le contrôle n'a lieu qu'une fois par jour, donc
+    // « la veille » se juge sur la date, pas sur un reste de 24 h.
+    const days = calendarDaysBetween(now, expiration, timezone);
+    const threshold: TokenThreshold | undefined = days <= 1 ? 1 : days <= 7 ? 7 : undefined;
     if (threshold === undefined) return;
     const key = `health:token-expiration:${expiration.toISOString()}`;
     const sent = await state.get(key);
     if (sent === '1' || (sent === '7' && threshold === 7)) return;
-    await this.messenger.send(formatTokenExpiration(expiration, threshold, timezone));
+    const expired = expiration.getTime() <= now.getTime();
+    try {
+      await this.messenger.send(formatTokenExpiration(expiration, days, expired, timezone));
+    } catch (error) {
+      // Seuil non mémorisé : il repart au contrôle suivant.
+      this.logger.error("échec du DM d'expiration du jeton GitHub", {
+        code: errorCode(error) ?? 'erreur',
+      });
+      return;
+    }
     await state.set(key, String(threshold));
     this.logger.warn("DM d'expiration du jeton GitHub envoyé", { threshold });
   }
