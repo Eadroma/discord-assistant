@@ -1,18 +1,29 @@
-import type { Message } from 'discord.js';
+import { MessageFlags, SlashCommandBuilder, type Message } from 'discord.js';
 import { describe, expect, it } from 'vitest';
-import { Bot } from '../../src/core/Bot.js';
-import type { Module } from '../../src/core/Module.js';
-import { FakeClient, fakeMessage } from '../doubles/FakeClient.js';
+import { ConfigError } from '../../src/config.js';
+import { Bot, COMMAND_FAILED, COMMAND_FORBIDDEN, type BotDeps } from '../../src/core/Bot.js';
+import type { Module, SlashCommand } from '../../src/core/Module.js';
+import {
+  asInteraction,
+  FakeClient,
+  fakeCommandInteraction,
+  fakeMessage,
+} from '../doubles/FakeClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeScheduler } from '../doubles/FakeScheduler.js';
 
 const TOKEN = 'fake-token-for-tests';
 
-function setup() {
+/** Ids factices (forme de snowflake), jamais des ids réels. */
+const OWNER_ID = '100000000000000001';
+const OTHER_ID = '100000000000000002';
+const GUILD_ID = '200000000000000001';
+
+function setup(extra: Pick<BotDeps, 'ownerUserId' | 'guildId'> = {}) {
   const client = new FakeClient();
   const scheduler = new FakeScheduler();
   const logger = new FakeLogger();
-  const bot = new Bot({ client, scheduler, logger, token: TOKEN });
+  const bot = new Bot({ client, scheduler, logger, token: TOKEN, ...extra });
   return { client, scheduler, logger, bot };
 }
 
@@ -274,5 +285,285 @@ describe('Bot', () => {
     const { client, bot } = setup();
     client.loginError = new Error('An invalid token was provided.');
     await expect(bot.start()).rejects.toThrow('invalid token');
+  });
+});
+
+/** Commande qui note ses appels dans `calls` (`<nom>:<id de l'auteur>`). */
+function command(name: string, calls: string[], execute?: SlashCommand['execute']): SlashCommand {
+  return {
+    data: new SlashCommandBuilder().setName(name).setDescription(`commande ${name}`),
+    execute:
+      execute ??
+      ((interaction) => {
+        calls.push(`${name}:${interaction.user.id}`);
+        return Promise.resolve();
+      }),
+  };
+}
+
+const withCommands = () => setup({ ownerUserId: OWNER_ID, guildId: GUILD_ID });
+
+const ephemeral = (content: string) => ({
+  content,
+  flags: MessageFlags.Ephemeral,
+  allowedMentions: { parse: [] },
+});
+
+describe('Bot : commandes slash', () => {
+  it('route la commande du propriétaire vers le bon module', async () => {
+    const { client, bot } = withCommands();
+    const calls: string[] = [];
+    bot.register({ name: 'a', commands: [command('pr', calls)] });
+    bot.register({ name: 'b', commands: [command('agenda', calls)] });
+    await bot.start();
+
+    expect(client.interactionListeners).toHaveLength(1);
+    const interaction = fakeCommandInteraction({ commandName: 'agenda', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(calls).toEqual([`agenda:${OWNER_ID}`]);
+  });
+
+  it('répond « Commande réservée » à un autre utilisateur, sans appeler le module', async () => {
+    const { client, bot, logger } = withCommands();
+    const calls: string[] = [];
+    bot.register({ name: 'a', commands: [command('pr', calls)] });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OTHER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(calls).toEqual([]);
+    expect(interaction.replies).toEqual([ephemeral(COMMAND_FORBIDDEN)]);
+    expect(COMMAND_FORBIDDEN).toBe('Commande réservée');
+    expect(logger.byLevel('warn')[0]?.context).toEqual({ command: 'pr' });
+    expect(JSON.stringify(logger.entries)).not.toContain(OTHER_ID);
+  });
+
+  it('répond par un message générique à une erreur, journalisée par module et code seulement', async () => {
+    const { client, bot, logger } = withCommands();
+    const failure = Object.assign(new Error('détail interne secret'), { code: 'E_TEST' });
+    bot.register({ name: 'a', commands: [command('pr', [], () => Promise.reject(failure))] });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(interaction.replies).toEqual([ephemeral(COMMAND_FAILED)]);
+    expect(logger.byLevel('error')).toEqual([
+      expect.objectContaining({
+        message: 'échec de la commande',
+        context: { module: 'a', command: 'pr', code: 'E_TEST' },
+      }),
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain('détail interne');
+    expect(JSON.stringify(interaction.replies)).not.toContain('détail interne');
+  });
+
+  it('isole une exception synchrone et une erreur sans code (« erreur »)', async () => {
+    const { client, bot, logger } = withCommands();
+    bot.register({
+      name: 'a',
+      commands: [
+        command('pr', [], () => {
+          throw new Error('sync');
+        }),
+      ],
+    });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(interaction.replies).toEqual([ephemeral(COMMAND_FAILED)]);
+    expect(logger.byLevel('error')[0]?.context).toEqual({
+      module: 'a',
+      command: 'pr',
+      code: 'erreur',
+    });
+  });
+
+  it('répond par followUp si le module avait déjà différé sa réponse', async () => {
+    const { client, bot } = withCommands();
+    bot.register({
+      name: 'a',
+      commands: [
+        command('pr', [], async (interaction) => {
+          await interaction.deferReply();
+          throw new Error('après defer');
+        }),
+      ],
+    });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(interaction.replies).toEqual([]);
+    expect(interaction.followUps).toEqual([ephemeral(COMMAND_FAILED)]);
+  });
+
+  it("journalise l'échec de la réponse elle-même sans faire tomber le bot", async () => {
+    const { client, bot, logger } = withCommands();
+    bot.register({ name: 'a', commands: [command('pr', [])] });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OTHER_ID });
+    interaction.replyError = new Error('Unknown interaction');
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(logger.byLevel('error')[0]).toMatchObject({
+      message: 'échec de la réponse à une commande',
+      context: { command: 'pr', error: 'Error' },
+    });
+  });
+
+  it("ignore une interaction qui n'est pas une commande slash", async () => {
+    const { client, bot } = withCommands();
+    const calls: string[] = [];
+    bot.register({ name: 'a', commands: [command('pr', calls)] });
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({
+      commandName: 'pr',
+      userId: OTHER_ID,
+      chatInput: false,
+    });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(calls).toEqual([]);
+    expect(interaction.replies).toEqual([]);
+  });
+
+  it('refuse au register une commande dont le nom existe déjà, dans un autre module ou le même', () => {
+    const { bot } = withCommands();
+    bot.register({ name: 'a', commands: [command('pr', [])] });
+
+    expect(() => {
+      bot.register({ name: 'b', commands: [command('pr', [])] });
+    }).toThrow('Commande déjà enregistrée : pr');
+    expect(() => {
+      bot.register({ name: 'c', commands: [command('x', []), command('x', [])] });
+    }).toThrow('Commande déjà enregistrée : x');
+    // Les modules refusés ne sont pas gardés : leurs noms restent libres.
+    bot.register({ name: 'b', commands: [command('x', [])] });
+  });
+
+  it('enregistre toutes les commandes en un seul appel, sur le serveur, après clientReady', async () => {
+    const { client, bot, logger } = withCommands();
+    bot.register({ name: 'a', commands: [command('pr', [])] });
+    bot.register({ name: 'b', commands: [command('agenda', []), command('recap', [])] });
+    await bot.start();
+
+    expect(client.application?.setCalls).toEqual([]);
+    client.emitReady();
+    await flush();
+
+    const calls = client.application?.setCalls ?? [];
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.guildId).toBe(GUILD_ID);
+    expect(calls[0]?.commands.map((c) => c.name)).toEqual(['pr', 'agenda', 'recap']);
+    expect(calls[0]?.commands[0]).toMatchObject({ name: 'pr', description: 'commande pr' });
+    expect(logger.byLevel('info').map((e) => e.message)).toContain('commandes enregistrées');
+  });
+
+  it("n'enregistre ni ne route les commandes d'un module dont start() a échoué", async () => {
+    const { client, bot } = withCommands();
+    const calls: string[] = [];
+    bot.register({
+      name: 'cassé',
+      commands: [command('pr', calls)],
+      start: () => Promise.reject(new Error('init')),
+    });
+    bot.register({ name: 'sain', commands: [command('agenda', calls)] });
+    await bot.start();
+    client.emitReady();
+
+    const interaction = fakeCommandInteraction({ commandName: 'pr', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(client.application?.setCalls[0]?.commands.map((c) => c.name)).toEqual(['agenda']);
+    expect(calls).toEqual([]);
+    expect(interaction.replies).toEqual([ephemeral(COMMAND_FAILED)]);
+  });
+
+  it("journalise l'échec de l'enregistrement et continue", async () => {
+    const { client, bot, logger } = withCommands();
+    let ready = 0;
+    bot.register({
+      name: 'a',
+      commands: [command('pr', [])],
+      events: {
+        ready: () => {
+          ready += 1;
+          return Promise.resolve();
+        },
+      },
+    });
+    await bot.start();
+    if (client.application) client.application.setError = new Error('Missing Access');
+    client.emitReady();
+    await flush();
+
+    expect(ready).toBe(1);
+    expect(logger.byLevel('error')[0]).toMatchObject({
+      message: "échec de l'enregistrement des commandes",
+      context: { error: 'Error' },
+    });
+  });
+
+  it("journalise l'absence de client.application au ready", async () => {
+    const { client, bot, logger } = withCommands();
+    bot.register({ name: 'a', commands: [command('pr', [])] });
+    await bot.start();
+    client.application = null;
+    client.emitReady();
+    await flush();
+
+    expect(logger.byLevel('error')[0]?.message).toBe("échec de l'enregistrement des commandes");
+  });
+
+  it('lève une ConfigError sans guildId si une commande existe, avant tout start() de module', async () => {
+    const { client, bot } = setup({ ownerUserId: OWNER_ID });
+    let started = false;
+    bot.register({
+      name: 'a',
+      commands: [command('pr', [])],
+      start: () => {
+        started = true;
+        return Promise.resolve();
+      },
+    });
+
+    const error: unknown = await bot.start().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConfigError);
+    expect(error).toMatchObject({ code: 'DISCORD_GUILD_ID' });
+    expect(started).toBe(false);
+    expect(client.calls).toEqual([]);
+  });
+
+  it('lève une ConfigError sans ownerUserId si une commande existe', async () => {
+    const { bot } = setup({ guildId: GUILD_ID });
+    bot.register({ name: 'a', commands: [command('pr', [])] });
+    await expect(bot.start()).rejects.toMatchObject({ code: 'OWNER_USER_ID' });
+  });
+
+  it("sans commande : ni guildId requis, ni écoute d'interactions, ni enregistrement", async () => {
+    const { client, bot } = setup();
+    bot.register({ name: 'a' });
+    await bot.start();
+    client.emitReady();
+    await flush();
+
+    expect(client.interactionListeners).toHaveLength(0);
+    expect(client.application?.setCalls).toEqual([]);
   });
 });
