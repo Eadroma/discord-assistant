@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DependabotAlerts,
+  PERMISSION_CODE,
+  SEEN_ALERTS_KEY,
+} from '../../src/modules/DependabotAlerts.js';
+import { GitHubError } from '../../src/services/GitHubHttp.js';
+import { FakeDependabotClient, fakeAlert } from '../doubles/FakeDependabotClient.js';
+import { FakeLogger } from '../doubles/FakeLogger.js';
+import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
+
+/** Paquets et dépôt factices, cherchés ensuite dans les journaux. */
+const HIGH = fakeAlert({ number: 1, severity: 'high', package: 'paquethaut', repo: 'octo/prive' });
+const CRITICAL = fakeAlert({
+  number: 2,
+  severity: 'critical',
+  package: 'paquetcritique',
+  repo: 'octo/prive',
+});
+const LOW = fakeAlert({ number: 3, severity: 'low', package: 'paquetbas', repo: 'octo/prive' });
+
+function setup(initial: Record<string, string> = {}) {
+  const dependabot = new FakeDependabotClient();
+  const messenger = new FakeMessenger();
+  const state = new InMemoryStateStore(initial);
+  const logger = new FakeLogger();
+  const module = new DependabotAlerts({
+    dependabot,
+    messenger,
+    state,
+    config: { cron: '0 9 * * *' },
+    logger,
+  });
+  return { dependabot, messenger, state, logger, module };
+}
+
+function expectNoDetailsLogged(logger: FakeLogger): void {
+  const logged = JSON.stringify(logger.entries);
+  for (const secret of ['paquet', 'octo', 'prive', 'Faille']) expect(logged).not.toContain(secret);
+}
+
+describe('DependabotAlerts', () => {
+  it('déclare la tâche daily-alerts avec le cron de la config', () => {
+    const { module } = setup();
+    expect(module.tasks.map((t) => [t.name, t.cron])).toEqual([['daily-alerts', '0 9 * * *']]);
+  });
+
+  it('deux nouvelles alertes : 1 DM, critique en premier ; le lendemain : rien ; une de plus : elle seule', async () => {
+    const { dependabot, messenger, state, logger, module } = setup();
+    dependabot.alerts = [HIGH, CRITICAL];
+
+    await module.tasks[0]?.run();
+    expect(messenger.sent).toHaveLength(1);
+    const first = messenger.sent[0] ?? '';
+    expect(first.indexOf('paquetcritique')).toBeGreaterThan(-1);
+    expect(first.indexOf('paquetcritique')).toBeLessThan(first.indexOf('paquethaut'));
+    expect(JSON.parse(state.values.get(SEEN_ALERTS_KEY) ?? '')).toEqual([
+      'octo/prive#1',
+      'octo/prive#2',
+    ]);
+
+    await module.check();
+    expect(messenger.sent).toHaveLength(1);
+
+    dependabot.alerts = [HIGH, CRITICAL, LOW];
+    await module.check();
+    expect(messenger.sent).toHaveLength(2);
+    expect(messenger.sent[1]).toContain('paquetbas');
+    expect(messenger.sent[1]).not.toContain('paquethaut');
+    expect(messenger.sent[1]).not.toContain('paquetcritique');
+
+    expectNoDetailsLogged(logger);
+  });
+
+  it('aucune alerte ouverte : aucun DM, aucune écriture', async () => {
+    const { messenger, state, module } = setup();
+    await module.check();
+    expect(messenger.sent).toEqual([]);
+    expect(state.writes).toEqual([]);
+  });
+
+  it("une alerte fermée puis rouverte (même numéro) n'est pas signalée à nouveau", async () => {
+    const { dependabot, messenger, module } = setup();
+    dependabot.alerts = [HIGH];
+    await module.check();
+    dependabot.alerts = [];
+    await module.check();
+    dependabot.alerts = [HIGH];
+    await module.check();
+    expect(messenger.sent).toHaveLength(1);
+  });
+
+  it('distingue le même numéro dans deux dépôts', async () => {
+    const { dependabot, messenger, module } = setup({
+      [SEEN_ALERTS_KEY]: JSON.stringify(['octo/prive#1']),
+    });
+    dependabot.alerts = [HIGH, { ...HIGH, repo: 'octo/autre' }];
+    await module.check();
+    expect(messenger.sent).toHaveLength(1);
+    expect(messenger.sent[0]).toContain('octo/autre');
+  });
+
+  it('état illisible : avertissement sans contenu, tout est considéré comme nouveau', async () => {
+    const { dependabot, messenger, logger, module } = setup({ [SEEN_ALERTS_KEY]: '{octo/prive' });
+    dependabot.alerts = [HIGH];
+    await module.check();
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('warn')).toHaveLength(1);
+    expectNoDetailsLogged(logger);
+  });
+
+  it('un dépôt en 403 sur trois : les alertes des deux autres partent, le nombre est journalisé', async () => {
+    const { dependabot, messenger, logger, module } = setup();
+    dependabot.repos = 3;
+    dependabot.forbidden = 1;
+    dependabot.alerts = [HIGH];
+    await module.check();
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.entries.find((e) => e.context?.forbidden === 1)).toBeDefined();
+  });
+
+  it('erreur du client à l’exécution : DM court avec le code, rien de mémorisé', async () => {
+    const { dependabot, messenger, state, logger, module } = setup();
+    dependabot.error = new GitHubError('502');
+    await module.check();
+    expect(messenger.sent).toEqual(['Alertes Dependabot indisponibles (502)']);
+    expect(state.writes).toEqual([]);
+    expect(logger.byLevel('error')[0]?.context).toEqual({ code: '502' });
+  });
+
+  it("n'écrit pas l'état si le DM échoue (retenté le lendemain)", async () => {
+    const { dependabot, messenger, state, module } = setup();
+    dependabot.alerts = [HIGH];
+    messenger.send = () => Promise.reject(new Error('DM'));
+    await expect(module.check()).rejects.toThrow('DM');
+    expect(state.writes).toEqual([]);
+  });
+
+  describe('start()', () => {
+    it('tous les dépôts en 403 : lève permission-dependabot', async () => {
+      const { dependabot, module } = setup();
+      dependabot.repos = 2;
+      dependabot.forbidden = 2;
+      await expect(module.start()).rejects.toMatchObject({
+        name: 'GitHubError',
+        code: PERMISSION_CODE,
+      });
+    });
+
+    it('une partie en 403 : démarre et journalise le nombre', async () => {
+      const { dependabot, messenger, logger, module } = setup();
+      dependabot.forbidden = 1;
+      dependabot.alerts = [HIGH];
+      await module.start();
+      expect(logger.byLevel('info')[0]?.context).toEqual({ forbidden: 1 });
+      expect(messenger.sent).toEqual([]);
+    });
+
+    it('aucun dépôt : démarre', async () => {
+      const { dependabot, module } = setup();
+      dependabot.repos = 0;
+      await expect(module.start()).resolves.toBeUndefined();
+    });
+
+    it('erreur passagère : démarre et avertit avec le code', async () => {
+      const { dependabot, logger, module } = setup();
+      dependabot.error = new GitHubError('timeout');
+      await module.start();
+      expect(logger.byLevel('warn')[0]?.context).toEqual({ code: 'timeout' });
+    });
+
+    it('autre erreur (401) : propagée, le Bot désactive le module', async () => {
+      const { dependabot, module } = setup();
+      dependabot.error = new GitHubError('401');
+      await expect(module.start()).rejects.toMatchObject({ code: '401' });
+    });
+  });
+});
