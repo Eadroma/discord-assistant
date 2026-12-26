@@ -41,6 +41,7 @@ export interface ClosedPullRequest {
   readonly title: string;
   readonly url: string;
   readonly merged: boolean;
+  readonly createdAt: Date;
   readonly closedAt: Date;
   /** Description de la PR (marqueur d'agent), `''` si vide. */
   readonly body: string;
@@ -53,6 +54,13 @@ export interface ClosedPullRequest {
    * est alors surestimé.
    */
   readonly commitsAfterFirstReview: number | undefined;
+  /**
+   * Commits dont la date de committer est postérieure à l'ouverture de la PR : les corrections
+   * poussées pendant la relecture, y compris quand elle se fait hors de GitHub. Les commits de
+   * fusion (deux parents, « Update branch ») ne comptent pas. Mêmes cas `undefined` et même
+   * approximation (rebase) que `commitsAfterFirstReview`.
+   */
+  readonly commitsAfterOpen: number | undefined;
 }
 
 export interface ClosedPullRequests {
@@ -181,6 +189,7 @@ export class GitHubPullRequestClient implements PullRequestClient {
           title: base.title,
           url: base.url,
           merged: mergedAt !== undefined,
+          createdAt: base.createdAt,
           closedAt,
           body: str(item, 'body') ?? '',
         },
@@ -189,33 +198,49 @@ export class GitHubPullRequestClient implements PullRequestClient {
     const pullRequests = await Promise.all(
       found.map(async (pr, i) => ({
         ...pr,
-        commitsAfterFirstReview:
-          i < MAX_DETAILED ? await this.commitsAfterFirstReview(pr.repo, pr.number) : undefined,
+        ...(i < MAX_DETAILED
+          ? await this.commitCounts(pr.repo, pr.number, pr.createdAt)
+          : { commitsAfterFirstReview: undefined, commitsAfterOpen: undefined }),
       })),
     );
     return { pullRequests, truncated };
   }
 
-  private async commitsAfterFirstReview(repo: string, number: number): Promise<number | undefined> {
+  /** Commits après la première relecture et après l'ouverture (relectures, puis commits). */
+  private async commitCounts(
+    repo: string,
+    number: number,
+    openedAt: Date,
+  ): Promise<{
+    commitsAfterFirstReview: number | undefined;
+    commitsAfterOpen: number | undefined;
+  }> {
     try {
       const path = pullPath(repo, number);
+      // L'une après l'autre : au plus une requête en vol par PR détaillée.
       const reviews = await this.pages(`${path}/reviews`, (body) => body);
-      const first = firstReviewAt(reviews);
-      if (first === undefined) return 0;
       const commits = await this.pages(`${path}/commits`, (body) => body);
-      return commits.filter((c) => {
+      const dated = commits.flatMap((c) => {
         const commit = isRecord(c) && isRecord(c.commit) ? c.commit : undefined;
         const committer = commit && isRecord(commit.committer) ? commit.committer : undefined;
         const at = committer && date(committer, 'date');
-        return at !== undefined && at > first;
-      }).length;
+        // Deux parents ou plus : un commit de fusion (« Update branch »), pas une correction.
+        const merge = isRecord(c) && Array.isArray(c.parents) && c.parents.length > 1;
+        return at === undefined ? [] : [{ at, merge }];
+      });
+      const dates = dated.map((c) => c.at);
+      const first = firstReviewAt(reviews);
+      return {
+        commitsAfterFirstReview: first === undefined ? 0 : dates.filter((at) => at > first).length,
+        commitsAfterOpen: dated.filter((c) => !c.merge && c.at > openedAt).length,
+      };
     } catch (error) {
       // Ni dépôt (il peut être privé), ni URL, ni en-têtes : le code seulement.
       this.logger.warn('détail de PR indisponible', {
         call: 'pull-detail',
         code: errorCode(error) ?? 'erreur',
       });
-      return undefined;
+      return { commitsAfterFirstReview: undefined, commitsAfterOpen: undefined };
     }
   }
 
