@@ -6,12 +6,20 @@ import type {
   PullRequestEvent,
   PushEvent,
 } from '../services/GitHubClient.js';
+import type {
+  OthersActivity,
+  OthersIssue,
+  OthersRepoEvent,
+} from '../services/RepoActivityClient.js';
 import { escapeMarkdown } from './markdown.js';
 
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
 const TITLE = '**Récap GitHub des dernières 24 h**';
 const MESSAGES_SHOWN = 3;
 const MAX_TEXT = 120;
+/** Lignes affichées par catégorie de « Sur tes dépôts », puis « et N autres ». */
+export const MAX_OTHERS_LINES = 10;
+const OTHERS_TITLE = '**Sur tes dépôts**';
 
 /** DM court quand l'API GitHub ne répond pas : seulement le code (HTTP, `timeout`…). */
 export function formatGitHubUnavailable(code: string): string {
@@ -19,11 +27,13 @@ export function formatGitHubUnavailable(code: string): string {
 }
 
 /**
- * Récap groupé par dépôt (ordre alphabétique) : commits, PR, issues, créations.
+ * Récap groupé par dépôt (ordre alphabétique) : commits, PR, issues, créations. Puis, s'il y a au
+ * moins une ligne, la section « Sur tes dépôts » (activité des autres comptes).
  * `events` va du plus récent au plus ancien. Peut dépasser 2000 caractères : l'OwnerMessenger découpe.
  */
-export function formatGitHubRecap(events: readonly GitHubEvent[]): string {
-  if (events.length === 0) return NO_GITHUB_ACTIVITY;
+export function formatGitHubRecap(events: readonly GitHubEvent[], others?: OthersActivity): string {
+  const othersSection = others === undefined ? undefined : formatOthers(others);
+  if (events.length === 0 && othersSection === undefined) return NO_GITHUB_ACTIVITY;
 
   const byRepo = new Map<string, GitHubEvent[]>();
   for (const event of events) {
@@ -57,7 +67,36 @@ export function formatGitHubRecap(events: readonly GitHubEvent[]): string {
       return [`**${escapeMarkdown(repo)}**`, ...lines].join('\n');
     });
 
-  return [TITLE, ...sections].join('\n\n');
+  return [TITLE, ...sections, ...(othersSection === undefined ? [] : [othersSection])].join('\n\n');
+}
+
+/** Section « Sur tes dépôts », ou `undefined` si elle n'a aucune ligne. */
+function formatOthers(others: OthersActivity): string | undefined {
+  const lines = [
+    ...capped(others.issues.map(othersIssueLine)),
+    ...capped(others.stars.map((star) => othersRepoLine('Étoile', star))),
+    ...capped(others.forks.map((fork) => othersRepoLine('Fork', fork))),
+  ];
+  return lines.length === 0 ? undefined : [OTHERS_TITLE, ...lines].join('\n');
+}
+
+function othersIssueLine(issue: OthersIssue): string {
+  const kind = issue.kind === 'issue' ? 'Issue' : 'PR';
+  return (
+    `- ${kind} de ${escapeMarkdown(issue.author)} sur ${escapeMarkdown(issue.repo)} : ` +
+    link(issue.number, issue.title, issue.url)
+  );
+}
+
+function othersRepoLine(kind: 'Étoile' | 'Fork', event: OthersRepoEvent): string {
+  return `- ${kind} de ${escapeMarkdown(event.user)} sur ${escapeMarkdown(event.repo)}`;
+}
+
+/** Au plus `MAX_OTHERS_LINES` lignes, puis « et N autres ». */
+function capped(lines: readonly string[]): string[] {
+  if (lines.length <= MAX_OTHERS_LINES) return [...lines];
+  const rest = lines.length - MAX_OTHERS_LINES;
+  return [...lines.slice(0, MAX_OTHERS_LINES), `- et ${plural(rest, 'autre', 'autres')}`];
 }
 
 function pushLines(pushes: readonly PushEvent[]): string[] {
