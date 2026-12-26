@@ -26,11 +26,12 @@ export function formatIncidentResolved(
 
 /**
  * Titre venu d'une page de statut, rendu inerte : une seule ligne, tronqué, mise en forme et mentions
- * échappées (`escapeMarkdown`), et `://` cassé en `:\/\/` pour qu'aucune URL du titre ne devienne
- * un lien cliquable (Discord affiche `://`, mais ne reconnaît plus l'URL).
+ * échappées (`escapeMarkdown`), et `://` coupé par une espace sans chasse (U+200B) pour qu'aucune
+ * URL du titre ne devienne un lien cliquable (comme `format/sites.ts` de la PR #43 ; pas de fichier
+ * commun tant qu'elle n'est pas fusionnée).
  */
 export function safeTitle(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
   const short = line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
-  return escapeMarkdown(short).replaceAll('://', ':\\/\\/');
+  return escapeMarkdown(short).replaceAll('://', ':\u200b//');
 }

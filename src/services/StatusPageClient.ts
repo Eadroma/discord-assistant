@@ -14,11 +14,11 @@ export const STATUS_PAGES: Readonly<Record<StatusService, string>> = {
 export interface StatusIncident {
   readonly id: string;
   readonly name: string;
-  /** `investigating`, `identified`, `monitoring`… (jamais `resolved` ni `postmortem`). */
+  /** `investigating`, `identified`, `monitoring`… (jamais `resolved` ni `postmortem`, quelle que soit la casse). */
   readonly status: string;
   /** Lien https vers l'incident sur `stspg.io` ou sur la page du service, sinon la page de l'incident. */
   readonly shortlink: string;
-  /** Ids des composants touchés, suivis des ids de leurs groupes (sans doublon). */
+  /** Ids des composants touchés (sans doublon). */
   readonly components: readonly string[];
 }
 
@@ -112,22 +112,19 @@ function parseIncident(raw: unknown, page: string): StatusIncident | undefined {
   if (id === undefined || !STATUS_ID.test(id) || name === undefined || status === undefined) {
     return undefined;
   }
-  if (RESOLVED.has(status)) return undefined;
+  if (RESOLVED.has(status.toLowerCase())) return undefined;
   const components = new Set<string>();
-  const groups = new Set<string>();
   for (const component of Array.isArray(raw.components) ? (raw.components as unknown[]) : []) {
     if (!isRecord(component)) continue;
     const componentId = str(component, 'id');
-    const groupId = str(component, 'group_id');
     if (componentId !== undefined && STATUS_ID.test(componentId)) components.add(componentId);
-    if (groupId !== undefined && STATUS_ID.test(groupId)) groups.add(groupId);
   }
   return {
     id,
     name: name.slice(0, MAX_NAME),
     status,
     shortlink: safeLink(str(raw, 'shortlink'), page) ?? `${page}/incidents/${id}`,
-    components: [...new Set([...components, ...groups])],
+    components: [...components],
   };
 }
 

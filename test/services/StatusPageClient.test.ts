@@ -35,7 +35,7 @@ describe('HttpStatusPageClient', () => {
     },
   );
 
-  it('rend les incidents non résolus avec leurs composants et leurs groupes', async () => {
+  it('rend les incidents non résolus avec les ids de leurs composants', async () => {
     const { fetch } = fakeStatusFetch({
       vercel: summary('vercel', [
         incident('aaaa1111', [{ id: 'b6cvk63t98ky', group_id: 'j7g76bfzc8hw' }]),
@@ -50,7 +50,7 @@ describe('HttpStatusPageClient', () => {
         name: 'Incident aaaa1111',
         status: 'investigating',
         shortlink: 'https://stspg.io/aaaa1111',
-        components: ['b6cvk63t98ky', 'j7g76bfzc8hw'],
+        components: ['b6cvk63t98ky'],
       },
     ]);
   });
@@ -72,6 +72,58 @@ describe('HttpStatusPageClient', () => {
       ['ffff6666', 'https://www.githubstatus.com/incidents/ffff6666', ['br0l2tvcx85d']],
       ['gggg7777', 'https://stspg.io/gggg7777', []],
     ]);
+  });
+
+  it('statut resolved ou postmortem reconnu sans tenir compte de la casse', async () => {
+    const { fetch } = fakeStatusFetch({
+      github: summary('github', [
+        incident('aaaa1111', [{ id: 'br0l2tvcx85d' }], { status: 'Resolved' }),
+        incident('bbbb2222', [{ id: 'br0l2tvcx85d' }], { status: 'RESOLVED' }),
+        incident('cccc3333', [{ id: 'br0l2tvcx85d' }], { status: 'PostMortem' }),
+        incident('dddd4444', [{ id: 'br0l2tvcx85d' }], { status: 'Monitoring' }),
+      ]),
+    });
+    const incidents = await new HttpStatusPageClient({ fetch }).listUnresolved('github');
+    expect(incidents.map((i) => i.id)).toEqual(['dddd4444']);
+  });
+
+  it.each([
+    ['http', 'http://stspg.io/abcd'],
+    ['sous-domaine piégé', 'https://stspg.io.evil.com/abcd'],
+    ['sous-domaine de la page', 'https://evil.www.githubstatus.com/abcd'],
+    ['port', 'https://stspg.io:8443/abcd'],
+    ['port sur la page', 'https://www.githubstatus.com:444/incidents/abcd'],
+    ['javascript:', 'javascript:alert(1)'],
+    ['identifiants', 'https://user:pass@stspg.io/abcd'],
+    ['pas une URL', 'stspg.io/abcd'],
+  ])('lien refusé (%s) : remplacé par la page de l’incident', async (_cas, shortlink) => {
+    const { fetch } = fakeStatusFetch({
+      github: summary('github', [incident('abcd1234', [{ id: 'br0l2tvcx85d' }], { shortlink })]),
+    });
+    const [found] = await new HttpStatusPageClient({ fetch }).listUnresolved('github');
+    expect(found?.shortlink).toBe('https://www.githubstatus.com/incidents/abcd1234');
+  });
+
+  it('« > » et « < » dans un lien accepté : encodés, le lien ne sort pas de <…> dans Discord', async () => {
+    const { fetch } = fakeStatusFetch({
+      github: summary('github', [
+        incident('abcd1234', [{ id: 'br0l2tvcx85d' }], {
+          shortlink: 'https://stspg.io/a>b<c?x=>#<y>',
+        }),
+      ]),
+    });
+    const [found] = await new HttpStatusPageClient({ fetch }).listUnresolved('github');
+    expect(found?.shortlink).toMatch(/^https:\/\/stspg\.io\//);
+    expect(found?.shortlink).not.toMatch(/[<>\s]/);
+  });
+
+  it('lien sur la page du service elle-même : gardé', async () => {
+    const shortlink = 'https://www.githubstatus.com/incidents/abcd1234';
+    const { fetch } = fakeStatusFetch({
+      github: summary('github', [incident('abcd1234', [{ id: 'br0l2tvcx85d' }], { shortlink })]),
+    });
+    const [found] = await new HttpStatusPageClient({ fetch }).listUnresolved('github');
+    expect(found?.shortlink).toBe(shortlink);
   });
 
   it('erreur HTTP : StatusPageError avec le code', async () => {

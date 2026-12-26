@@ -13,6 +13,13 @@
       "group": false
     },
     {
+      "id": "k8z1d2ll8hb3",
+      "name": "ARN1 - Stockholm, Sweden",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
       "id": "pgvldl1nj3pn",
       "name": "Builds",
       "status": "operational",
@@ -34,6 +41,20 @@
       "group": true
     },
     {
+      "id": "hpqj1ys9gr78",
+      "name": "Git Integrations",
+      "status": "operational",
+      "group_id": "g6xj3gwdsw26",
+      "group": false
+    },
+    {
+      "id": "g6xj3gwdsw26",
+      "name": "CI/CD",
+      "status": "operational",
+      "group_id": null,
+      "group": true
+    },
+    {
       "id": "j7g76bfzc8hw",
       "name": "CDN",
       "status": "operational",
@@ -41,11 +62,60 @@
       "group": true
     },
     {
+      "id": "lb2cgptkdw9b",
+      "name": "DUB1 - Dublin, Ireland",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
+      "id": "zwrthypbz06f",
+      "name": "FRA1 - Frankfurt, Germany, Europe",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
+      "id": "4byczsw70cgb",
+      "name": "DNS",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "jrd979g6ssl0",
+      "name": "IAD1 - Washington DC, USA",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
+      "id": "kgcsn9c73xzf",
+      "name": "Functions",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "cbf3fnqspspp",
+      "name": "LHR1 - London, UK",
+      "status": "operational",
+      "group_id": "j7g76bfzc8hw",
+      "group": false
+    },
+    {
       "id": "97734y7cq19g",
       "name": "Secure Compute",
       "status": "operational",
       "group_id": null,
       "group": true
+    },
+    {
+      "id": "bc3cl3q4jn9m",
+      "name": "TLS Certificates",
+      "status": "operational",
+      "group_id": null,
+      "group": false
     }
   ],
   "incidents": [],

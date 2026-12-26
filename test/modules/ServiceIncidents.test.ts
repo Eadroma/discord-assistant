@@ -3,9 +3,14 @@ import {
   DEFAULT_INCIDENTS_CRON,
   incidentsStateKey,
   ServiceIncidents,
+  TRACKED_COMPONENTS,
 } from '../../src/modules/ServiceIncidents.js';
 import type { OwnerMessenger } from '../../src/services/OwnerMessenger.js';
-import { HttpStatusPageClient, type StatusService } from '../../src/services/StatusPageClient.js';
+import {
+  HttpStatusPageClient,
+  STATUS_SERVICES,
+  type StatusService,
+} from '../../src/services/StatusPageClient.js';
 import type { StateStore } from '../../src/services/StateStore.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
@@ -42,6 +47,18 @@ function setup(options: { state?: StateStore; messenger?: OwnerMessenger } = {})
   };
   return { pages, messenger, state, logger, module, run };
 }
+
+describe('TRACKED_COMPONENTS', () => {
+  it.each(STATUS_SERVICES)(
+    'chaque id suivi de %s figure dans la fixture tirée du vrai summary.json',
+    (service) => {
+      const components = summary(service).components as { id: string; group: boolean }[];
+      const ids = new Set(components.filter((c) => !c.group).map((c) => c.id));
+      const missing = [...TRACKED_COMPONENTS[service]].filter((id) => !ids.has(id));
+      expect(missing).toEqual([]);
+    },
+  );
+});
 
 describe('ServiceIncidents', () => {
   it('déclare la tâche check avec le cron reçu (15 min par défaut)', () => {
@@ -122,13 +139,68 @@ describe('ServiceIncidents', () => {
     expect(messenger.sent[0]).toContain('**Incident Vercel**');
   });
 
-  it('une région du CDN Vercel : suivie par l’id du groupe CDN', async () => {
-    const { pages, messenger, run } = setup();
+  it('Secure Compute > Builds ou une région CDN hors d’Europe : aucun DM', async () => {
+    const { pages, messenger, state, run } = setup();
     pages.vercel = summary('vercel', [
-      incident('aaaa1111', [{ id: 'b6cvk63t98ky', group_id: 'j7g76bfzc8hw' }]),
+      incident('aaaa1111', [{ id: 'pgvldl1nj3pn', group_id: '97734y7cq19g' }]), // Builds, Secure Compute
+      incident('bbbb2222', [{ id: 'jrd979g6ssl0', group_id: 'j7g76bfzc8hw' }]), // IAD1, Washington DC
     ]);
     await run();
+    expect(messenger.sent).toEqual([]);
+    expect(state.writes).toEqual([]);
+  });
+
+  it.each([
+    ['Functions', 'kgcsn9c73xzf', null],
+    ['CDG1', 'b6cvk63t98ky', 'j7g76bfzc8hw'],
+  ])('incident sur %s : 1 DM à l’ouverture, 1 DM à la résolution', async (_name, id, group) => {
+    const { pages, messenger, run } = setup();
+    pages.vercel = summary('vercel', [incident('abcd1234', [{ id, group_id: group }])]);
+    await run();
+    await run();
+    expect(messenger.sent).toEqual([
+      '**Incident Vercel** : Incident abcd1234\n<https://stspg.io/abcd1234>',
+    ]);
+    pages.vercel = summary('vercel');
+    await run();
+    expect(messenger.sent).toHaveLength(2);
+    expect(messenger.sent[1]).toBe(
+      '**Incident Vercel résolu** : Incident abcd1234\n<https://www.vercel-status.com/incidents/abcd1234>',
+    );
+  });
+
+  it('écriture de l’état en échec : ids gardés en mémoire, pas de DM en double, nouvel essai', async () => {
+    const state = new InMemoryStateStore();
+    let failWrites = true;
+    const failing: StateStore = {
+      get: (key) => state.get(key),
+      set: (key, value) =>
+        failWrites
+          ? Promise.reject(Object.assign(new Error('disque'), { code: 'ENOSPC' }))
+          : state.set(key, value),
+    };
+    const { pages, messenger, logger, run } = setup({ state: failing });
+    pages.github = summary('github', [incident('abcd1234', [{ id: ACTIONS }])]);
+
+    await run();
     expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([
+      { service: 'github', code: 'ENOSPC' },
+    ]);
+
+    // Tour suivant, écriture toujours en échec : aucun DM de plus, l'écriture est retentée.
+    await run();
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('error')).toHaveLength(2);
+
+    failWrites = false;
+    await run();
+    expect(messenger.sent).toHaveLength(1);
+    expect(state.values.get(incidentsStateKey('github'))).toBe('["abcd1234"]');
+
+    // Écrit : plus de nouvel essai tant que rien ne change.
+    await run();
+    expect(state.writes).toHaveLength(1);
   });
 
   it('page en erreur 500 pendant un incident suivi : aucun DM de résolution, une ligne de journal', async () => {

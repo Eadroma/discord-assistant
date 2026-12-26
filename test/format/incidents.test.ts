@@ -36,8 +36,10 @@ describe('format/incidents', () => {
     );
   });
 
-  it('safeTitle casse les URL et met le titre sur une ligne', () => {
-    expect(safeTitle('voir\nhttps://evil.example/a')).toBe('voir https:\\/\\/evil.example/a');
+  it('safeTitle coupe « :// » par une espace sans chasse et met le titre sur une ligne', () => {
+    expect(safeTitle('voir\nhttps://evil.example/a')).toBe('voir https:\u200b//evil.example/a');
+    expect(safeTitle('a://b http://c')).toBe('a:\u200b//b http:\u200b//c');
+    expect(safeTitle('https://x')).not.toContain('://');
   });
 
   it('safeTitle tronque un titre trop long', () => {

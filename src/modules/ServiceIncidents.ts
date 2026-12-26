@@ -12,16 +12,10 @@ import {
   type StatusService,
 } from '../services/StatusPageClient.js';
 
-/** Cron par défaut de `INCIDENTS_CRON` (câblé dans `config.ts` par le ticket #37). */
-export const DEFAULT_INCIDENTS_CRON = '*/15 * * * *';
-
-export interface ServiceIncidentsConfig {
-  readonly cron: string;
-}
-
 /**
- * Composants suivis, par id dans `summary.json` (relevés le 2026-12-26). Un id de groupe suit tous
- * les composants du groupe : le client rend aussi le groupe des composants touchés.
+ * Composants suivis, par id de composant dans `summary.json` (relevés le 2026-12-26 dans
+ * `/api/v2/summary.json` et, pour Vercel, `/api/v2/components.json`). Les noms ne sont pas uniques
+ * (Vercel a deux `Builds`) : seul l'id compte. Les fixtures de test contiennent chacun de ces ids.
  */
 export const TRACKED_COMPONENTS: Readonly<Record<StatusService, ReadonlySet<string>>> = {
   github: new Set([
@@ -33,12 +27,25 @@ export const TRACKED_COMPONENTS: Readonly<Record<StatusService, ReadonlySet<stri
     'x7rnz0t7dpnp', // Gateway
   ]),
   vercel: new Set([
-    '7ckq6xr6nsbv', // Builds (groupe Build & Deploy ; pas celui de Secure Compute)
-    'hpqj1ys9gr78', // Git Integrations (groupe CI/CD)
-    'fzmwv4gvx894', // Deploy Hooks (groupe CI/CD)
-    'j7g76bfzc8hw', // CDN (groupe : toutes les régions)
+    '7ckq6xr6nsbv', // Builds, groupe Build & Deploy (pas pgvldl1nj3pn, Builds de Secure Compute)
+    'hpqj1ys9gr78', // Git Integrations, groupe CI/CD
+    'kgcsn9c73xzf', // Functions
+    'bc3cl3q4jn9m', // TLS Certificates
+    '4byczsw70cgb', // DNS
+    'b6cvk63t98ky', // CDN : CDG1 - Paris, France, Europe
+    'zwrthypbz06f', // CDN : FRA1 - Frankfurt, Germany, Europe
+    'cbf3fnqspspp', // CDN : LHR1 - London, UK
+    'lb2cgptkdw9b', // CDN : DUB1 - Dublin, Ireland
+    'k8z1d2ll8hb3', // CDN : ARN1 - Stockholm, Sweden
   ]),
 };
+
+/** Cron par défaut de `INCIDENTS_CRON` (câblé dans `config.ts` par le ticket #37). */
+export const DEFAULT_INCIDENTS_CRON = '*/15 * * * *';
+
+export interface ServiceIncidentsConfig {
+  readonly cron: string;
+}
 
 /** Clé de `state.json` par service : ids des incidents déjà signalés (tableau JSON). */
 export function incidentsStateKey(service: StatusService): string {
@@ -57,7 +64,8 @@ export interface ServiceIncidentsDeps {
  * Toutes les `INCIDENTS_CRON`, lit les pages de statut de GitHub, Discord et Vercel. Un incident qui
  * touche un composant suivi donne un DM à sa première apparition, puis un DM quand il n'est plus
  * dans les incidents non résolus. Une page illisible est journalisée (service et code), sans DM,
- * et son état ne bouge pas.
+ * et son état ne bouge pas. Un échec d'écriture de l'état est journalisé : les ids restent en
+ * mémoire (pas de DM en double) et l'écriture est retentée au tour suivant.
  */
 export class ServiceIncidents implements Module {
   public readonly name = 'service-incidents';
@@ -68,6 +76,13 @@ export class ServiceIncidents implements Module {
   private readonly logger: Logger;
   /** Titres des incidents signalés par ce processus, pour le DM de résolution. */
   private readonly titles = new Map<string, string>();
+  /**
+   * Ids signalés, par service, gardés en mémoire après la première lecture de l'état : un échec
+   * d'écriture ne fait pas renvoyer le même DM au tour suivant.
+   */
+  private readonly reported = new Map<StatusService, ReadonlySet<string>>();
+  /** Services dont l'état en mémoire n'a pas pu être écrit : nouvel essai au tour suivant. */
+  private readonly unsaved = new Set<StatusService>();
 
   public constructor(deps: ServiceIncidentsDeps) {
     this.statusPages = deps.statusPages;
@@ -92,7 +107,7 @@ export class ServiceIncidents implements Module {
       });
       return;
     }
-    const reported = await this.load(service);
+    const reported = this.reported.get(service) ?? (await this.load(service));
     if (reported === undefined) return;
 
     const tracked = TRACKED_COMPONENTS[service];
@@ -115,7 +130,8 @@ export class ServiceIncidents implements Module {
       }
     }
 
-    if (!sameSet(next, reported)) await this.save(service, next);
+    this.reported.set(service, next);
+    if (!sameSet(next, reported) || this.unsaved.has(service)) await this.save(service, next);
   }
 
   /** Ids déjà signalés ; `undefined` si l'état n'a pas pu être lu (rien n'est fait ce tour-ci). */
@@ -149,8 +165,10 @@ export class ServiceIncidents implements Module {
   private async save(service: StatusService, ids: ReadonlySet<string>): Promise<void> {
     try {
       await this.state.set(incidentsStateKey(service), JSON.stringify([...ids].sort()));
+      this.unsaved.delete(service);
     } catch (error) {
-      this.logger.error("échec de l'enregistrement des incidents", {
+      this.unsaved.add(service);
+      this.logger.error("échec de l'enregistrement des incidents, gardés en mémoire", {
         service,
         code: errorCode(error) ?? 'inconnu',
       });
