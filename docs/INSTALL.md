@@ -16,7 +16,7 @@ Où va chaque secret :
 | Jeton GitHub | oui | `/etc/discord-assistant/env` (`GITHUB_TOKEN`) |
 | Clé JSON du compte de service Google | oui | `/etc/discord-assistant/google-sa.json` |
 
-Les trois modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3 ou 4 si tu ne veux pas le récap GitHub ou l'agenda.
+Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage.
 
 ---
 
@@ -69,23 +69,26 @@ Le plus simple : un serveur dédié, où il n'y a que toi, le bot et le salon de
 
 ---
 
-## 3. Jeton GitHub (récap GitHub, facultatif)
+## 3. Jeton GitHub (modules GitHub, facultatif)
 
-Un jeton dédié au bot, en lecture seule, qui expire.
+Un jeton dédié au bot, en lecture seule, qui expire. Il sert au récap du soir (avec la section « Sur tes dépôts »), aux alertes Dependabot et au contrôle de son expiration.
 
 1. GitHub, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
 2. **Token name** : par exemple `discord-assistant`. **Description** : « récap quotidien, lecture seule ».
-3. **Expiration** : choisis une date (par exemple 90 jours) et note-la dans ton agenda. À l'expiration, le récap échoue (le journal l'indique) : crée un nouveau jeton et remplace `GITHUB_TOKEN` (étape 7), puis `sudo systemctl restart discord-assistant`.
+3. **Expiration** : choisis une date (par exemple 90 jours). Le bot te prévient en DM 7 jours avant, la veille, puis une fois expiré ; si GitHub refuse le jeton (401), un DM part une fois par démarrage. Crée alors un nouveau jeton et remplace `GITHUB_TOKEN` (étape 7), puis `sudo systemctl restart discord-assistant`.
 4. **Resource owner** : ton compte.
 5. **Repository access** : **All repositories**, ou **Only select repositories** si tu veux limiter le récap à certains dépôts. (**Public repositories** suffit si le récap ne doit montrer que l'activité publique.)
-6. **Permissions**, toutes en **Read-only**, aucune en écriture :
+6. **Permissions**, toutes en **Read-only**, aucune en écriture (le bot n'écrit jamais sur GitHub) :
 
    | Permission | Type | Pourquoi |
    |---|---|---|
-   | Metadata | dépôt | obligatoire, ajoutée d'office par GitHub |
+   | Metadata | dépôt | obligatoire, ajoutée d'office par GitHub ; lister tes dépôts, leurs étoiles et leurs forks |
    | Contents | dépôt | comparer des commits (`/repos/{owner}/{repo}/compare/...`) |
    | Pull requests | dépôt | lire les pull requests |
+   | Dependabot alerts | dépôt | lire les alertes Dependabot ouvertes |
    | Events | compte | facultatif : seulement pour voir aussi tes événements privés |
+
+   Sans **Dependabot alerts**, le module d'alertes se désactive au démarrage (code `permission-dependabot`) et le DM de santé le signale ; le reste fonctionne. Un dépôt dont les alertes Dependabot sont désactivées est simplement ignoré.
 
 7. **Generate token**, copie-le dans ton gestionnaire de mots de passe. C'est `GITHUB_TOKEN`. Ton nom de compte GitHub est `GITHUB_USERNAME`.
 
@@ -107,6 +110,20 @@ Le bot lit l'agenda avec un compte de service, en lecture seule, sans écran de 
 8. Conseillé : **Paramètres**, **Général**, **Paramètres des événements**, **Ajouter des invitations à mon agenda** : choisis **Uniquement si je connais l'expéditeur** (ou **Quand je réponds à l'invitation par e-mail**). Sinon, n'importe qui peut placer un événement dans ton agenda en t'envoyant une invitation, et son titre arrive dans ton récap du matin.
 
 Si la clé fuit : onglet **Clés** du compte de service, supprime-la, crée-en une autre.
+
+---
+
+## 4 bis. Surveillance des sites (facultatif)
+
+Le bot lit la liste des sites à surveiller sur la route de statut du portfolio, puis vérifie chacun toutes les 5 minutes. Il t'écrit quand un site est en panne deux contrôles de suite, puis quand il est rétabli.
+
+`STATUS_URL` doit être exactement l'URL qui répond 200, en https, sans identifiants ni port. Pour le portfolio de l'auteur : `https://eadroma.dev/api/status`. **Pas `www.eadroma.dev`** : `www` répond par une redirection 307, et le bot ne suit aucune redirection. La liste des sites ne serait jamais lue : aucun site surveillé, sans DM, seulement `code="307"` dans le journal. Vérifie depuis ton ordinateur :
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' https://eadroma.dev/api/status   # 200 attendu
+```
+
+Une URL invalide (http, identifiants, port) désactive le module, et le DM de santé du démarrage le signale.
 
 ---
 
@@ -221,15 +238,24 @@ STATE_DIR=/var/lib/discord-assistant
 CONTACT_CHANNEL_ID=100000000000000002
 CONTACT_WEBHOOK_ID=100000000000000003
 
-# Module récap GitHub (vide = désactivé)
+# Modules GitHub : récap, alertes Dependabot, expiration du jeton (vide = désactivés)
 GITHUB_USERNAME=<compte>
 GITHUB_TOKEN=remplacer-par-le-jeton-github
 GITHUB_RECAP_CRON=0 21 * * *
+DEPENDABOT_CRON=0 9 * * *
+HEALTH_CRON=0 9 * * *
 
 # Module agenda (vide = désactivé)
 GOOGLE_CALENDAR_ID=<id-de-l-agenda>
 GOOGLE_APPLICATION_CREDENTIALS=/etc/discord-assistant/google-sa.json
 AGENDA_CRON=30 7 * * *
+
+# Surveillance des sites (vide = désactivé) : exactement l'URL qui répond 200, sans www
+STATUS_URL=https://eadroma.dev/api/status
+SITES_CRON=*/5 * * * *
+
+# Incidents GitHub, Discord et Vercel (toujours actif)
+INCIDENTS_CRON=*/15 * * * *
 ```
 
 Clé Google : depuis **ton ordinateur**, envoie le fichier dans le dossier de `ubuntu`, installe-le, puis supprime la copie :
@@ -306,7 +332,10 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | Oracle : « Out of capacity » à la création de l'instance A1 | capacité ARM épuisée dans la région : réessaie plus tard, ou prends VM.Standard.E2.1.Micro (étape 5) |
 | Google : la création de la clé JSON est refusée (« Service account key creation is disabled ») | une organisation Google Cloud applique la règle `iam.disableServiceAccountKeyCreation` : crée le projet sans organisation (compte personnel), ou demande à l'administrateur une exception pour ce projet |
 | Rien n'est transféré | mauvais `CONTACT_CHANNEL_ID` ou `CONTACT_WEBHOOK_ID`, ou le bot ne voit pas le salon (étape 1.3) |
-| Récap GitHub en erreur 401 | jeton GitHub expiré ou supprimé (étape 3) |
+| Récap GitHub en erreur 401, ou DM « Jeton GitHub du bot refusé (401) » | jeton GitHub expiré ou supprimé (étape 3) |
+| DM de santé : `dependabot-alerts` : échec du démarrage (`permission-dependabot`) | le jeton n'a pas la permission **Dependabot alerts** en lecture (étape 3) |
+| DM de santé : `sites` : configuration incomplète, manque `STATUS_URL` | `STATUS_URL` vide ou invalide (pas https, identifiants ou port) (étape 4 bis) |
+| Journal : `liste des sites indisponible` avec `code="307"`, et aucun DM de panne | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
 | `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
 | `update.sh` : `le retour arrière a échoué aussi (git reset, npm ci ou build)` | `npm ci` ou le build échoue durablement (réseau, disque plein) : ne redémarre pas le service, corrige la cause, puis relance `update.sh` |

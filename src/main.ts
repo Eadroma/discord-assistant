@@ -1,16 +1,26 @@
 import { Client, GatewayIntentBits } from 'discord.js';
 import { loadConfig, type Config, type Env } from './config.js';
-import { Bot } from './core/Bot.js';
+import { Bot, type DisabledModule } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
+import type { Module } from './core/Module.js';
 import { BotHealth } from './modules/BotHealth.js';
 import { CalendarRecap } from './modules/CalendarRecap.js';
 import { ContactNotifier, type ContactHistory } from './modules/ContactNotifier.js';
+import { DependabotAlerts } from './modules/DependabotAlerts.js';
 import { GitHubRecap } from './modules/GitHubRecap.js';
+import { ServiceIncidents } from './modules/ServiceIncidents.js';
+import { SiteMonitor } from './modules/SiteMonitor.js';
 import { GoogleCalendarClient } from './services/CalendarClient.js';
+import { DependabotRestClient } from './services/DependabotClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
+import { GitHubHttp } from './services/GitHubHttp.js';
+import { GitHubTokenClient } from './services/GitHubTokenClient.js';
 import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
+import { RepoActivityRestClient } from './services/RepoActivityClient.js';
 import { CronScheduler } from './services/Scheduler.js';
-import { JsonFileStateStore } from './services/StateStore.js';
+import { JsonFileStateStore, type StateStore } from './services/StateStore.js';
+import { HttpSiteProber, HttpStatusClient } from './services/StatusClient.js';
+import { HttpStatusPageClient } from './services/StatusPageClient.js';
 
 /**
  * Intents Discord du client : le strict nécessaire pour les modules actifs. Guilds toujours ;
@@ -30,10 +40,11 @@ export type ChannelsClient = Pick<Client, 'channels'>;
 
 /** Module contact si sa section de config existe, sinon `undefined` (module non enregistré). */
 export function contactModule(
-  config: Pick<Config, 'contact' | 'timezone' | 'stateDir'>,
+  config: Pick<Config, 'contact' | 'timezone'>,
   messenger: OwnerMessenger,
   logger: Logger,
   client: ChannelsClient,
+  state: StateStore,
 ): ContactNotifier | undefined {
   if (!config.contact) return undefined;
   return new ContactNotifier({
@@ -41,7 +52,7 @@ export function contactModule(
     config: config.contact,
     timezone: config.timezone,
     logger: logger.child('contact'),
-    state: new JsonFileStateStore({ dir: config.stateDir, logger: logger.child('state') }),
+    state,
     history: channelHistory(client, config.contact.channelId),
   });
 }
@@ -58,6 +69,12 @@ export function githubModule(
       username: config.github.username,
       token: config.github.token,
       logger: logger.child('github'),
+    }),
+    // Section « Sur tes dépôts » (#29) : activité des autres sur les dépôts publics.
+    activity: new RepoActivityRestClient({
+      username: config.github.username,
+      token: config.github.token,
+      logger: logger.child('repo-activity'),
     }),
     messenger,
     config: config.github,
@@ -78,6 +95,112 @@ export function calendarModule(
     config: { cron: config.calendar.cron, timezone: config.timezone },
     logger: logger.child('calendar'),
   });
+}
+
+/** Surveillance des sites si `STATUS_URL` est valide, sinon `undefined` (module non enregistré). */
+export function sitesModule(
+  config: Pick<Config, 'sites' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+  state: StateStore,
+): SiteMonitor | undefined {
+  if (!config.sites) return undefined;
+  return new SiteMonitor({
+    status: new HttpStatusClient({ url: config.sites.url }),
+    prober: new HttpSiteProber(),
+    messenger,
+    state,
+    config: { cron: config.sites.cron, timezone: config.timezone },
+    logger: logger.child('sites'),
+  });
+}
+
+/** Alertes Dependabot si la section github existe (même jeton, en lecture seule). */
+export function dependabotModule(
+  config: Pick<Config, 'github'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+  state: StateStore,
+): DependabotAlerts | undefined {
+  if (!config.github) return undefined;
+  return new DependabotAlerts({
+    dependabot: new DependabotRestClient({ token: config.github.token }),
+    messenger,
+    state,
+    config: { cron: config.github.dependabotCron },
+    logger: logger.child('dependabot'),
+  });
+}
+
+/** Incidents GitHub, Discord et Vercel : toujours actif (pages publiques, sans jeton). */
+export function incidentsModule(
+  config: Pick<Config, 'incidents'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+  state: StateStore,
+): ServiceIncidents {
+  return new ServiceIncidents({
+    statusPages: new HttpStatusPageClient(),
+    messenger,
+    state,
+    config: config.incidents,
+    logger: logger.child('incidents'),
+  });
+}
+
+/**
+ * Santé du bot : DM des modules désactivés, et contrôle du jeton GitHub (expiration, 401)
+ * seulement si la section github existe. À enregistrer en dernier.
+ */
+export function healthModule(
+  config: Pick<Config, 'github' | 'incomplete' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+  state: StateStore,
+  disabledModules: () => readonly DisabledModule[],
+): BotHealth {
+  const github = config.github;
+  return new BotHealth({
+    messenger,
+    disabledModules,
+    incomplete: config.incomplete,
+    logger: logger.child('health'),
+    token: github && {
+      source: new GitHubTokenClient(new GitHubHttp({ token: github.token })),
+      state,
+      cron: github.healthCron,
+      timezone: config.timezone,
+    },
+  });
+}
+
+export interface ModuleDeps {
+  readonly messenger: OwnerMessenger;
+  readonly logger: Logger;
+  readonly client: ChannelsClient;
+  readonly state: StateStore;
+  readonly disabledModules: () => readonly DisabledModule[];
+}
+
+/**
+ * Modules actifs selon la config, dans l'ordre d'enregistrement : chaque module configuré, puis
+ * `ServiceIncidents` (toujours), puis `BotHealth` en dernier (tous les `start()` sont passés).
+ * Construire les modules ne fait aucun appel réseau.
+ */
+export function buildModules(config: Config, deps: ModuleDeps): Module[] {
+  const { messenger, logger, client, state, disabledModules } = deps;
+  const optional: (Module | undefined)[] = [
+    contactModule(config, messenger, logger, client, state),
+    githubModule(config, messenger, logger),
+    calendarModule(config, messenger, logger),
+    sitesModule(config, messenger, logger, state),
+    dependabotModule(config, messenger, logger, state),
+  ];
+  return [
+    ...optional.filter((module): module is Module => module !== undefined),
+    incidentsModule(config, messenger, logger, state),
+    healthModule(config, messenger, logger, state, disabledModules),
+  ];
 }
 
 /** Historique du seul salon `channelId` : aucun autre salon n'est relu. */
@@ -120,22 +243,18 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
     token: config.discordToken,
   });
 
-  // Modules : une ligne par fonctionnalité active (enregistrée seulement si configurée).
+  // Un seul StateStore : ses écritures passent l'une après l'autre, quel que soit le module.
+  const state = new JsonFileStateStore({ dir: config.stateDir, logger: logger.child('state') });
   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
-  const contact = contactModule(config, messenger, logger, client);
-  if (contact) bot.register(contact);
-  const github = githubModule(config, messenger, logger);
-  if (github) bot.register(github);
-  const calendar = calendarModule(config, messenger, logger);
-  if (calendar) bot.register(calendar);
-  bot.register(
-    new BotHealth({
-      messenger,
-      disabledModules: () => bot.disabledModules(),
-      incomplete: config.incomplete,
-      logger: logger.child('health'),
-    }),
-  );
+  for (const module of buildModules(config, {
+    messenger,
+    logger,
+    client,
+    state,
+    disabledModules: () => bot.disabledModules(),
+  })) {
+    bot.register(module);
+  }
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {

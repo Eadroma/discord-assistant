@@ -2,11 +2,7 @@ import type { IncompleteSection } from '../config.js';
 import type { DisabledModule } from '../core/Bot.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
-import {
-  formatHealthReport,
-  formatTokenExpiration,
-  type TokenThreshold,
-} from '../format/health.js';
+import { formatHealthReport, formatTokenExpiration } from '../format/health.js';
 import { GitHubError } from '../services/GitHubHttp.js';
 import type { TokenExpirationSource } from '../services/GitHubTokenClient.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
@@ -24,11 +20,34 @@ export interface TokenCheckDeps {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Nombre de jours du calendrier (fuseau `timezone`) de `from` à `to` : 0 le jour même, 1 la veille. */
+/**
+ * DM quand GitHub refuse le jeton (401 : expiré ou révoqué). Jamais une partie du jeton.
+ */
+export const TOKEN_REJECTED_DM = [
+  '**Jeton GitHub du bot refusé (401)**',
+  "Il a expiré ou a été révoqué. Sans jeton valide, les modules GitHub s'arrêtent.",
+  'Crée un nouveau jeton sur <https://github.com/settings/personal-access-tokens>, remplace `GITHUB_TOKEN` sur la VM, puis redémarre le service.',
+].join('\n');
+
+/** Seuils mémorisés par date d'expiration : 7 jours, la veille, puis « a expiré ». */
+type SentThreshold = 7 | 1 | 0;
+
+/**
+ * Nombre de jours du calendrier (fuseau `timezone`) de `from` à `to` : 0 le jour même, 1 la veille.
+ * Année, mois et jour lus par `formatToParts`, sans dépendre du format d'une locale.
+ */
 export function calendarDaysBetween(from: Date, to: Date, timezone: string): number {
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  });
   const day = (date: Date) => {
-    const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(date);
-    return Date.parse(`${ymd}T00:00:00Z`);
+    const parts = format.formatToParts(date);
+    const part = (type: 'year' | 'month' | 'day') =>
+      Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(part('year'), part('month') - 1, part('day'));
   };
   return Math.round((day(to) - day(from)) / DAY_MS);
 }
@@ -40,7 +59,7 @@ export interface BotHealthDeps {
   /** Sections de config incomplètes (`config.incomplete`). */
   readonly incomplete: readonly IncompleteSection[];
   readonly logger: Logger;
-  readonly token?: TokenCheckDeps;
+  readonly token?: TokenCheckDeps | undefined;
 }
 
 /**
@@ -58,6 +77,8 @@ export class BotHealth implements Module {
   private readonly logger: Logger;
   private readonly token: TokenCheckDeps | undefined;
   private reported = false;
+  /** DM « jeton refusé » déjà envoyé depuis le démarrage. */
+  private rejectedReported = false;
 
   public constructor(deps: BotHealthDeps) {
     this.messenger = deps.messenger;
@@ -72,8 +93,9 @@ export class BotHealth implements Module {
   }
 
   /**
-   * Un DM quand l'expiration du jeton tombe dans 7 jours ou moins, puis un autre dans moins de
-   * 24 h. Chaque seuil n'est envoyé qu'une fois par date d'expiration : un nouveau jeton réarme.
+   * Un DM quand l'expiration du jeton tombe dans 7 jours ou moins, un autre la veille, et un
+   * dernier « a expiré » si l'échéance est passée. Chaque seuil n'est envoyé qu'une fois par date
+   * d'expiration : un nouveau jeton réarme. Un 401 (jeton refusé) donne un seul DM par démarrage.
    */
   public async checkToken(): Promise<void> {
     if (!this.token) return;
@@ -83,8 +105,9 @@ export class BotHealth implements Module {
       expiration = await source.tokenExpiration();
     } catch (error) {
       // Seul le code : ni l'URL, ni les en-têtes, ni le jeton.
-      const code = error instanceof GitHubError ? error.code : 'erreur';
+      const code = error instanceof GitHubError ? (errorCode(error) ?? 'erreur') : 'erreur';
       this.logger.warn('expiration du jeton GitHub illisible', { code });
+      if (code === '401') await this.reportRejected();
       return;
     }
     if (expiration === null) return;
@@ -92,12 +115,19 @@ export class BotHealth implements Module {
     // En jours du calendrier dans le fuseau : le contrôle n'a lieu qu'une fois par jour, donc
     // « la veille » se juge sur la date, pas sur un reste de 24 h.
     const days = calendarDaysBetween(now, expiration, timezone);
-    const threshold: TokenThreshold | undefined = days <= 1 ? 1 : days <= 7 ? 7 : undefined;
+    const expired = expiration.getTime() <= now.getTime();
+    const threshold: SentThreshold | undefined = expired
+      ? 0
+      : days <= 1
+        ? 1
+        : days <= 7
+          ? 7
+          : undefined;
     if (threshold === undefined) return;
     const key = `health:token-expiration:${expiration.toISOString()}`;
     const sent = await state.get(key);
-    if (sent === '1' || (sent === '7' && threshold === 7)) return;
-    const expired = expiration.getTime() <= now.getTime();
+    // Un seuil déjà envoyé, ou un plus proche de l'échéance : rien de nouveau à dire.
+    if (sent !== undefined && Number(sent) <= threshold) return;
     try {
       await this.messenger.send(formatTokenExpiration(expiration, days, expired, timezone));
     } catch (error) {
@@ -109,6 +139,21 @@ export class BotHealth implements Module {
     }
     await state.set(key, String(threshold));
     this.logger.warn("DM d'expiration du jeton GitHub envoyé", { threshold });
+  }
+
+  /** Un seul DM « jeton refusé » par démarrage ; un échec d'envoi le laisse repartir au contrôle suivant. */
+  private async reportRejected(): Promise<void> {
+    if (this.rejectedReported) return;
+    try {
+      await this.messenger.send(TOKEN_REJECTED_DM);
+    } catch (error) {
+      this.logger.error('échec du DM de jeton GitHub refusé', {
+        code: errorCode(error) ?? 'erreur',
+      });
+      return;
+    }
+    this.rejectedReported = true;
+    this.logger.warn('DM de jeton GitHub refusé envoyé');
   }
 
   public async report(): Promise<void> {
