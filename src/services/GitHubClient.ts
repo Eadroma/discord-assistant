@@ -1,4 +1,7 @@
 import type { Logger } from '../core/Logger.js';
+import { GitHubError, GitHubHttp, type FetchLike } from './GitHubHttp.js';
+
+export { GitHubError, type FetchLike } from './GitHubHttp.js';
 
 /** Commits d'un push : nombre total et première ligne des derniers messages (du plus récent au plus ancien). */
 export interface PushCommits {
@@ -63,19 +66,6 @@ export interface GitHubClient {
   listEventsSince(since: Date): Promise<GitHubEvent[]>;
 }
 
-/** Erreur de l'API GitHub. Le message ne contient que le code : jamais l'URL, les en-têtes ni le jeton. */
-export class GitHubError extends Error {
-  public override readonly name = 'GitHubError';
-  public readonly code: string;
-
-  public constructor(code: string) {
-    super(`GitHub indisponible (${code})`);
-    this.code = code;
-  }
-}
-
-export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
-
 export interface GitHubRestClientDeps {
   readonly username: string;
   readonly token: string;
@@ -84,7 +74,6 @@ export interface GitHubRestClientDeps {
   readonly timeoutMs?: number;
 }
 
-const API = 'https://api.github.com';
 const PER_PAGE = 100;
 const MAX_PAGES = 3;
 /** Plafond d'appels d'enrichissement par récap (compare pour les pushes, pulls pour les PR). */
@@ -102,17 +91,13 @@ const NULL_SHA = /^0+$/;
  */
 export class GitHubRestClient implements GitHubClient {
   private readonly username: string;
-  private readonly token: string;
   private readonly logger: Logger;
-  private readonly fetch: FetchLike;
-  private readonly timeoutMs: number;
+  private readonly http: GitHubHttp;
 
   public constructor(deps: GitHubRestClientDeps) {
     this.username = deps.username;
-    this.token = deps.token;
     this.logger = deps.logger;
-    this.fetch = deps.fetch ?? ((url, init) => fetch(url, init));
-    this.timeoutMs = deps.timeoutMs ?? 10_000;
+    this.http = new GitHubHttp({ token: deps.token, fetch: deps.fetch, timeoutMs: deps.timeoutMs });
   }
 
   public async listEventsSince(since: Date): Promise<GitHubEvent[]> {
@@ -209,33 +194,8 @@ export class GitHubRestClient implements GitHubClient {
     this.logger.warn('détail GitHub indisponible, ligne courte', { call, code });
   }
 
-  /** GET authentifié. Toute erreur devient une `GitHubError` dont le message ne contient que le code. */
-  private async get(path: string): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await this.fetch(`${API}${path}`, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${this.token}`,
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'discord-assistant',
-        },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      // L'erreur d'origine (et sa cause) n'est jamais propagée : elle pourrait citer la requête.
-      const name = error instanceof Error ? error.name : '';
-      throw new GitHubError(
-        name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network',
-      );
-    }
-    if (!response.ok) throw new GitHubError(String(response.status));
-    try {
-      const body: unknown = await response.json();
-      return body;
-    } catch {
-      throw new GitHubError('invalid-response');
-    }
+  private get(path: string): Promise<unknown> {
+    return this.http.get(path);
   }
 }
 
