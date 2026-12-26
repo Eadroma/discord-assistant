@@ -18,6 +18,7 @@ export interface GitHubHttpDeps {
 }
 
 const API = 'https://api.github.com';
+const API_HOST = 'api.github.com';
 const DEFAULT_ACCEPT = 'application/vnd.github+json';
 
 /**
@@ -41,11 +42,18 @@ export class GitHubHttp {
     return (await this.getWithHeaders(path)).body;
   }
 
-  /** Corps JSON et en-têtes de `GET <API><path>` ; `accept` remplace le type par défaut. */
+  /**
+   * Corps JSON et en-têtes de `GET <API><path>`. `path` commence par `/` ; chaque segment venu de
+   * l'extérieur est encodé par l'appelant. `accept`, s'il est donné, est une constante du code.
+   */
   public async getWithHeaders(
     path: string,
     accept: string = DEFAULT_ACCEPT,
   ): Promise<{ body: unknown; headers: Headers }> {
+    // Le jeton ne part que vers api.github.com : un chemin qui changerait l'hôte est refusé.
+    if (!path.startsWith('/') || new URL(`${API}${path}`).host !== API_HOST) {
+      throw new GitHubError('invalid-path');
+    }
     let response: Response;
     try {
       response = await this.fetch(`${API}${path}`, {

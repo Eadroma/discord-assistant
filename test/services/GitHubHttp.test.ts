@@ -73,4 +73,13 @@ describe('GitHubHttp', () => {
     expect((error as Error).message).not.toContain(TOKEN);
     expect((error as Error).cause).toBeUndefined();
   });
+
+  it.each(['@evil.example/x', 'x', '.evil.example/x'])(
+    'chemin %s qui changerait l’hôte : GitHubError(invalid-path), aucune requête',
+    async (path) => {
+      const { http, calls } = client(() => Promise.resolve(Response.json({})));
+      await expect(http.get(path)).rejects.toEqual(new GitHubError('invalid-path'));
+      expect(calls).toHaveLength(0);
+    },
+  );
 });
