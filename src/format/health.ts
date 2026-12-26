@@ -30,3 +30,25 @@ export function formatHealthReport(
 function code(text: string): string {
   return `\`${text.replaceAll('`', "'")}\``;
 }
+
+/** Seuil d'alerte d'expiration du jeton GitHub : 7 jours, puis la veille. */
+export type TokenThreshold = 7 | 1;
+
+/** Texte du DM d'expiration du jeton : la date, et où le renouveler. Jamais une partie du jeton. */
+export function formatTokenExpiration(
+  expiration: Date,
+  threshold: TokenThreshold,
+  timezone: string,
+): string {
+  const date = new Intl.DateTimeFormat('fr-FR', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+    timeZone: timezone,
+  }).format(expiration);
+  const when = threshold === 7 ? 'dans 7 jours ou moins' : 'dans moins de 24 h';
+  return [
+    `**Jeton GitHub du bot : expiration ${when}**`,
+    `Il expire le ${date}. Après cette date, le récap GitHub s'arrête.`,
+    'Crée un nouveau jeton sur <https://github.com/settings/personal-access-tokens>, remplace `GITHUB_TOKEN` sur la VM, puis redémarre le service.',
+  ].join('\n');
+}
