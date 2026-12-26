@@ -5,8 +5,10 @@ import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { StateStore } from '../services/StateStore.js';
 import {
   hostProblem,
+  MAX_SITES,
   parseStatus,
   type Site,
+  type SiteList,
   type SiteProber,
   type StatusClient,
 } from '../services/StatusClient.js';
@@ -165,12 +167,14 @@ export class SiteMonitor implements Module {
     }
   }
 
-  /** Liste de la route ; si elle échoue, la dernière liste connue (aucun DM). */
+  /**
+   * Liste de la route ; si elle échoue, la dernière liste connue (journalisée, sans DM). Une liste
+   * fraîche est sondée même si elle ne peut pas être mémorisée (échec journalisé à part).
+   */
   private async sites(): Promise<Site[]> {
+    let list: SiteList;
     try {
-      const sites = await this.status.listSites();
-      await this.state.set(LIST_KEY, JSON.stringify({ sites }));
-      return sites;
+      list = await this.status.listSites();
     } catch (error) {
       const last = await this.lastKnown();
       this.logger.warn('liste des sites indisponible, dernière liste connue utilisée', {
@@ -179,13 +183,24 @@ export class SiteMonitor implements Module {
       });
       return last;
     }
+    if (list.truncated) {
+      this.logger.warn('liste des sites tronquée', { code: 'sites-truncated', max: MAX_SITES });
+    }
+    try {
+      await this.state.set(LIST_KEY, JSON.stringify({ sites: list.sites }));
+    } catch (error) {
+      this.logger.error("échec de l'écriture de la liste des sites", {
+        code: errorCode(error) ?? 'erreur',
+      });
+    }
+    return list.sites;
   }
 
   private async lastKnown(): Promise<Site[]> {
-    const raw = await this.state.get(LIST_KEY);
-    if (raw === undefined) return [];
     try {
-      return parseStatus(JSON.parse(raw)) ?? [];
+      const raw = await this.state.get(LIST_KEY);
+      if (raw === undefined) return [];
+      return parseStatus(JSON.parse(raw))?.sites ?? [];
     } catch {
       return [];
     }

@@ -44,4 +44,18 @@ describe('DM de site', () => {
     expect(name).not.toContain('https://');
     expect(safeName('a\nb\u0000c')).toBe('a b c');
   });
+
+  it('neutralise un lien masqué et un schéma en majuscules', () => {
+    const masked = safeName('[Cliquer](https://piege.test)');
+    expect(masked).not.toContain('](');
+    expect(masked).not.toContain('https://');
+    expect(masked).toContain('\\[Cliquer\\]\\(https:\u200b//piege.test\\)');
+    const upper = safeName('HTTPS://piege.test et Https://autre.test');
+    expect(upper).not.toMatch(/https:\/\//i);
+  });
+
+  it('retire les caractères de direction (bidi)', () => {
+    const bidi = '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f';
+    expect(safeName(`Démo${bidi} A`)).toBe('Démo A');
+  });
 });

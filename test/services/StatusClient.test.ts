@@ -6,6 +6,8 @@ import {
   HttpStatusClient,
   isSafeStatusUrl,
   parseStatus,
+  MAX_BODY_BYTES,
+  MAX_SITES,
   StatusError,
 } from '../../src/services/StatusClient.js';
 import { fakeFetch } from '../doubles/fakeFetch.js';
@@ -29,11 +31,14 @@ describe('HttpStatusClient', () => {
     const { fetch, calls } = jsonFetch(200, fixture);
     const client = new HttpStatusClient({ url: STATUS_URL, fetch });
 
-    expect(await client.listSites()).toEqual([
-      { id: 'demo-a', name: 'Démo A', host: 'demo-a.eadroma.dev' },
-      { id: 'demo-c', name: 'Démo C', host: 'pokemmo-box.pages.dev' },
-      { id: 'demo-d', name: 'Démo D', host: 'demo-d.eadroma.dev' },
-    ]);
+    expect(await client.listSites()).toEqual({
+      sites: [
+        { id: 'demo-a', name: 'Démo A', host: 'demo-a.eadroma.dev' },
+        { id: 'demo-c', name: 'Démo C', host: 'pokemmo-box.pages.dev' },
+        { id: 'demo-d', name: 'Démo D', host: 'demo-d.eadroma.dev' },
+      ],
+      truncated: false,
+    });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(STATUS_URL);
     expect(calls[0]?.init).toMatchObject({ method: 'GET', redirect: 'manual' });
@@ -72,6 +77,65 @@ describe('HttpStatusClient', () => {
   });
 });
 
+describe('HttpStatusClient (taille du corps)', () => {
+  const read = (response: Response) =>
+    new HttpStatusClient({ url: STATUS_URL, fetch: () => Promise.resolve(response) })
+      .listSites()
+      .catch((e: unknown) => e);
+
+  it('refuse un Content-Length au-delà de 256 Ko, sans lire le corps', async () => {
+    let pulled = false;
+    let cancelled = false;
+    const body = new ReadableStream(
+      {
+        pull: () => {
+          pulled = true;
+        },
+        cancel: () => {
+          cancelled = true;
+        },
+      },
+      // Aucune lecture d'avance : `pull` n'est appelé que si quelqu'un lit.
+      { highWaterMark: 0 },
+    );
+    const response = new Response(body, {
+      status: 200,
+      headers: { 'Content-Length': String(MAX_BODY_BYTES + 1) },
+    });
+    expect(await read(response)).toMatchObject({ code: 'too-large' });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBe(false);
+  });
+
+  it('coupe la lecture dès que le corps dépasse 256 Ko, sans Content-Length', async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    let sent = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        sent++;
+        controller.enqueue(chunk);
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    expect(await read(new Response(body, { status: 200 }))).toMatchObject({ code: 'too-large' });
+    expect(cancelled).toBe(true);
+    // 5 morceaux de 64 Ko suffisent à dépasser 256 Ko : la lecture s'arrête là.
+    expect(sent).toBeLessThanOrEqual(6);
+  });
+
+  it('accepte un corps de 256 Ko tout juste', async () => {
+    const json = JSON.stringify({ sites: [] });
+    const text = json + ' '.repeat(MAX_BODY_BYTES - json.length);
+    expect(await read(new Response(text, { status: 200 }))).toEqual({
+      sites: [],
+      truncated: false,
+    });
+  });
+});
+
 describe('parseStatus', () => {
   it('écarte les entrées mal formées, les ids non sûrs et les doublons', () => {
     const sites = parseStatus({
@@ -86,15 +150,42 @@ describe('parseStatus', () => {
         'texte',
       ],
     });
-    expect(sites).toEqual([{ id: 'ok', name: 'Ok', host: 'ok.eadroma.dev' }]);
+    expect(sites).toEqual({
+      sites: [{ id: 'ok', name: 'Ok', host: 'ok.eadroma.dev' }],
+      truncated: false,
+    });
   });
 
   it('nettoie les caractères de contrôle du nom et le limite à 80 caractères', () => {
     const sites = parseStatus({
       sites: [{ id: 'a', name: `A\nB${'x'.repeat(200)}`, host: 'a.eadroma.dev', state: 'up' }],
     });
-    expect(sites?.[0]?.name).toMatch(/^A Bx+$/);
-    expect(sites?.[0]?.name).toHaveLength(80);
+    expect(sites?.sites[0]?.name).toMatch(/^A Bx+$/);
+    expect(sites?.sites[0]?.name).toHaveLength(80);
+  });
+
+  it(`garde au plus ${String(MAX_SITES)} sites et signale la coupe`, () => {
+    const entry = (i: number) => ({
+      id: `s${String(i)}`,
+      name: 'x',
+      host: `s${String(i)}.eadroma.dev`,
+      state: 'up',
+    });
+    const exact = parseStatus({ sites: Array.from({ length: MAX_SITES }, (_, i) => entry(i)) });
+    expect(exact?.sites).toHaveLength(MAX_SITES);
+    expect(exact?.truncated).toBe(false);
+    const over = parseStatus({ sites: Array.from({ length: MAX_SITES + 1 }, (_, i) => entry(i)) });
+    expect(over?.sites).toHaveLength(MAX_SITES);
+    expect(over?.sites.at(-1)?.id).toBe(`s${String(MAX_SITES - 1)}`);
+    expect(over?.truncated).toBe(true);
+    // Les entrées écartées (soon, mal formées) ne comptent pas.
+    const withSoon = parseStatus({
+      sites: [
+        { ...entry(999), state: 'soon' },
+        ...Array.from({ length: MAX_SITES }, (_, i) => entry(i)),
+      ],
+    });
+    expect(withSoon?.truncated).toBe(false);
   });
 
   it('renvoie undefined pour une forme invalide', () => {
@@ -125,7 +216,14 @@ describe('hostProblem', () => {
     ['a.eadroma.dev?x=1', 'host-invalid'],
     ['a.eadroma.dev#x', 'host-invalid'],
     ['A.eadroma.dev', 'host-invalid'],
+    ['PORTAIL.EADROMA.DEV', 'host-invalid'],
+    ['a.eadroma.dev.', 'host-invalid'],
+    ['a..eadroma.dev', 'host-invalid'],
+    ['.a.eadroma.dev', 'host-invalid'],
     ['0x7f.0.0.1', 'host-invalid'],
+    ['0x7f000001', 'host-invalid'],
+    ['2130706433', 'host-invalid'],
+    ['017700000001', 'host-invalid'],
     ['', 'host-invalid'],
     ['eadroma.dev', 'host-not-allowed'],
     ['evil-eadroma.dev', 'host-not-allowed'],

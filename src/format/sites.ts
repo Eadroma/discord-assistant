@@ -37,7 +37,8 @@ export function formatDuration(ms: number): string {
 }
 
 /**
- * `nom (hôte)`. Le nom vient du réseau : Markdown, mentions et chevrons échappés, et `://` coupé
+ * `nom (hôte)`. Le nom vient du réseau : caractères de contrôle et bidi retirés, Markdown, mentions
+ * et chevrons échappés, et `://` coupé
  * par une espace sans chasse pour qu'aucun lien ne soit créé. L'hôte (déjà contrôlé) est en code
  * inline, donc jamais un lien.
  */
@@ -46,5 +47,10 @@ function label(site: SiteLabel): string {
 }
 
 export function safeName(name: string): string {
-  return escapeMarkdown(name.replace(/\p{Cc}+/gu, ' ').trim()).replace(/:\/\//g, ':\u200b//');
+  const plain = name
+    .replace(/\p{Cc}+/gu, ' ')
+    // Contrôles de direction (bidi) : ils pourraient retourner l'affichage du texte.
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim();
+  return escapeMarkdown(plain).replace(/:\/\//g, ':\u200b//');
 }

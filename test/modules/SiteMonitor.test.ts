@@ -277,6 +277,92 @@ describe('SiteMonitor', () => {
     expect(messenger.sent).toHaveLength(1);
   });
 
+  it('un DM « rétabli » raté est renvoyé au passage réussi suivant', async () => {
+    const { messenger, logger, pass } = setup();
+    await pass(500);
+    await pass(500);
+    expect(messenger.sent).toHaveLength(1);
+
+    const realSend = messenger.send.bind(messenger);
+    let failures = 1;
+    messenger.send = (text: string) => {
+      if (failures > 0) {
+        failures--;
+        return Promise.reject(Object.assign(new Error('x'), { code: 50007 }));
+      }
+      return realSend(text);
+    };
+    await pass(200);
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('error').at(-1)?.context).toEqual({ site: 'demo-a', code: '50007' });
+
+    await pass(200);
+    expect(messenger.sent).toHaveLength(2);
+    // Premier échec à 08:00, DM raté à 08:10, envoyé au passage de 08:15.
+    expect(messenger.sent[1]).toBe(
+      '**Site rétabli** : Démo A (`demo-a.eadroma.dev`)\nDurée de la panne : 15 min',
+    );
+    await pass(200);
+    expect(messenger.sent).toHaveLength(2);
+  });
+
+  it('sonde quand même une liste fraîche qui ne peut pas être mémorisée', async () => {
+    const state = new InMemoryStateStore();
+    const realSet = state.set.bind(state);
+    state.set = (key, value) =>
+      key === LIST_KEY
+        ? Promise.reject(Object.assign(new Error('/chemin/factice'), { code: 'ENOSPC' }))
+        : realSet(key, value);
+    const { fake, logger, pass } = setup({ state });
+    await pass(200);
+
+    expect(fake.calls.map((c) => c.url)).toEqual([`https://${SITE_A.host}/`]);
+    expect(logger.byLevel('error').map((e) => [e.message, e.context])).toEqual([
+      ["échec de l'écriture de la liste des sites", { code: 'ENOSPC' }],
+    ]);
+    expect(logger.entries.map((e) => e.message)).not.toContain(
+      'liste des sites indisponible, dernière liste connue utilisée',
+    );
+    expect(JSON.stringify(logger.entries)).not.toContain('/chemin/factice');
+    // L'état des sites est écrit malgré tout.
+    expect(state.values.has(STATE_KEY)).toBe(true);
+  });
+
+  it('journalise une liste tronquée avec le code sites-truncated', async () => {
+    const { status, logger, pass } = setup();
+    status.truncated = true;
+    await pass(200);
+    expect(logger.byLevel('warn').map((e) => [e.message, e.context])).toContainEqual([
+      'liste des sites tronquée',
+      { code: 'sites-truncated', max: 50 },
+    ]);
+  });
+
+  it('site en alerte retiré puis remis : état oublié, pas de « rétabli », nouvelle alerte après 2 échecs', async () => {
+    const { status, messenger, pass } = setup();
+    await pass(500);
+    await pass(500);
+    expect(messenger.sent).toHaveLength(1);
+
+    status.sites = [];
+    await pass(500);
+    status.sites = [SITE_A];
+
+    // Remis en panne : compteur reparti de zéro, nouvelle alerte au 2e échec.
+    await pass(500);
+    expect(messenger.sent).toHaveLength(1);
+    await pass(500);
+    expect(messenger.sent).toHaveLength(2);
+    expect(messenger.sent[1]).toContain('**Site en panne** : Démo A');
+
+    // Remis en état : DM « rétabli » de la nouvelle panne seulement.
+    status.sites = [];
+    await pass(200);
+    status.sites = [SITE_A];
+    await pass(200);
+    expect(messenger.sent).toHaveLength(2);
+  });
+
   it('journalise les échecs avec le code, jamais l’URL ni le nom', async () => {
     const { logger, pass } = setup();
     await pass(503);
