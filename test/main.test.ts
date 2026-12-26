@@ -4,7 +4,7 @@ import { loadConfig, type Config, type Env } from '../src/config.js';
 import {
   agentsModule,
   alertsModule,
-  botAccess,
+  buildBotDeps,
   buildModules,
   calendarModule,
   channelHistory,
@@ -25,7 +25,10 @@ import { PendingPrs } from '../src/modules/PendingPrs.js';
 import { DiscordChannelMessenger } from '../src/services/ChannelMessenger.js';
 import { DailyCounters } from '../src/services/DailyCounters.js';
 import { RepoActivityRestClient } from '../src/services/RepoActivityClient.js';
+import { Bot } from '../src/core/Bot.js';
+import { FakeClient } from './doubles/FakeClient.js';
 import { FakeLogger } from './doubles/FakeLogger.js';
+import { FakeScheduler } from './doubles/FakeScheduler.js';
 import { FakeMessenger } from './doubles/FakeMessenger.js';
 import { InMemoryStateStore } from './doubles/InMemoryStateStore.js';
 
@@ -452,12 +455,51 @@ describe('buildModules : PR, alertes et agents (#10, #12, #13, #14)', () => {
   });
 });
 
-describe('botAccess', () => {
-  it('passe OWNER_USER_ID, et DISCORD_GUILD_ID s’il est posé', () => {
-    expect(botAccess(configWith([]))).toEqual({ ownerUserId: '100000000000000001' });
-    expect(botAccess(configWith(['guild']))).toEqual({
+describe('buildBotDeps (ce que main() passe au Bot)', () => {
+  function runtime() {
+    return { client: new FakeClient(), scheduler: new FakeScheduler(), logger: new FakeLogger() };
+  }
+
+  it('passe le jeton, OWNER_USER_ID, et DISCORD_GUILD_ID s’il est posé', () => {
+    const deps = runtime();
+    expect(buildBotDeps(configWith([]), deps)).toEqual({
+      ...deps,
+      token: 'fake-discord-token-value',
+      ownerUserId: '100000000000000001',
+    });
+    expect(buildBotDeps(configWith(['guild']), deps)).toEqual({
+      ...deps,
+      token: 'fake-discord-token-value',
       ownerUserId: '100000000000000001',
       guildId: '400000000000000004',
     });
+  });
+
+  it('de bout en bout : /pr est enregistrée sur DISCORD_GUILD_ID et réservée à OWNER_USER_ID', async () => {
+    const config = configWith(['github', 'guild']);
+    const deps = runtime();
+    const bot = new Bot(buildBotDeps(config, deps));
+    const logger = new FakeLogger();
+    const pending = pendingPrsModule(config, pullRequestClient(config, logger), logger);
+    if (pending === undefined) throw new Error('pending-prs attendu');
+    bot.register(pending);
+    await bot.start();
+    deps.client.emitReady();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(deps.client.application?.setCalls.map((c) => c.guildId)).toEqual(['400000000000000004']);
+    expect(deps.client.loginToken).toBe('fake-discord-token-value');
+    expect((bot as unknown as { ownerUserId: unknown }).ownerUserId).toBe('100000000000000001');
+    await bot.stop();
+  });
+
+  it('sans guildId, le Bot refuse de démarrer un module à commande (d’où le branchement)', async () => {
+    const config = configWith(['github', 'guild']);
+    const deps = runtime();
+    const bot = new Bot(buildBotDeps({ ...config, guildId: undefined }, deps));
+    const logger = new FakeLogger();
+    const pending = pendingPrsModule(config, pullRequestClient(config, logger), logger);
+    if (pending === undefined) throw new Error('pending-prs attendu');
+    bot.register(pending);
+    await expect(bot.start()).rejects.toMatchObject({ code: 'DISCORD_GUILD_ID' });
   });
 });

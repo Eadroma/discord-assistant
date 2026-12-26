@@ -283,15 +283,20 @@ export function healthModule(
 }
 
 /**
- * Qui peut lancer les commandes slash, et sur quel serveur elles sont enregistrées. Sans
- * `DISCORD_GUILD_ID`, aucun module à commande n'est enregistré.
+ * Tout ce que reçoit le `Bot` : client, planificateur, journal, jeton, et qui peut lancer les
+ * commandes slash (`OWNER_USER_ID`) sur quel serveur (`DISCORD_GUILD_ID`). Sans `guildId`, le Bot
+ * refuserait de démarrer un module à commande : `main.ts` n'en enregistre donc aucun.
  */
-export function botAccess(
-  config: Pick<Config, 'ownerUserId' | 'guildId'>,
-): Pick<BotDeps, 'ownerUserId' | 'guildId'> {
-  return config.guildId === undefined
-    ? { ownerUserId: config.ownerUserId }
-    : { ownerUserId: config.ownerUserId, guildId: config.guildId };
+export function buildBotDeps(
+  config: Pick<Config, 'discordToken' | 'ownerUserId' | 'guildId'>,
+  runtime: Pick<BotDeps, 'client' | 'scheduler' | 'logger'>,
+): BotDeps {
+  const deps: BotDeps = {
+    ...runtime,
+    token: config.discordToken,
+    ownerUserId: config.ownerUserId,
+  };
+  return config.guildId === undefined ? deps : { ...deps, guildId: config.guildId };
 }
 
 export interface ModuleDeps {
@@ -363,13 +368,7 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
     timezone: config.timezone,
     logger: logger.child('scheduler'),
   });
-  const bot = new Bot({
-    client,
-    scheduler,
-    logger: logger.child('bot'),
-    token: config.discordToken,
-    ...botAccess(config),
-  });
+  const bot = new Bot(buildBotDeps(config, { client, scheduler, logger: logger.child('bot') }));
 
   // Un seul StateStore : ses écritures passent l'une après l'autre, quel que soit le module.
   const state = new JsonFileStateStore({ dir: config.stateDir, logger: logger.child('state') });

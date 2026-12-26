@@ -101,9 +101,9 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `DEPENDABOT_CRON` | — | `0 9 * * *` | When new Dependabot alerts are sent (cron, in `TZ`). |
 | `HEALTH_CRON` | — | `0 9 * * *` | When the GitHub token's expiry date is checked (cron, in `TZ`). |
 | `AGENTS_REPORT_CRON` | — | `0 9 * * 1` | When the agents' weekly pull-request report is sent (cron, in `TZ`). |
-| `AGENT_PR_MARKER` | — | `Generated with [Claude Code]` | Text that marks an agent's pull request in its description. At least 8 characters: an empty or shorter value stops the bot at startup, since it would match every pull request. Anyone can copy it into a public pull request, which only skews the report. |
+| `AGENT_PR_MARKER` | — | `Generated with [Claude Code]` | Text that marks an agent's pull request in its description. Empty means the default, like any other variable. A value set to fewer than 8 characters stops the bot at startup, since it would match almost every pull request. Anyone can copy it into a public pull request, which only skews the report. |
 | `ALERTS_CHANNEL_ID` | CI and PR alerts | | Id of the alerts channel. It must be **private** (only you and the bot can see it). The bot needs View Channel and Send Messages there. |
-| `ALERTS_REPOS` | CI and PR alerts | | 1 to 10 `owner/name` repositories, comma-separated. Put private repositories here only if the alerts channel is private. Also needs `GITHUB_USERNAME` and `GITHUB_TOKEN`. |
+| `ALERTS_REPOS` | CI and PR alerts | | 1 to 10 `owner/name` repositories, comma-separated (spaces, a trailing comma and duplicates, case-insensitive, are ignored). Put private repositories here only if the alerts channel is private. Also needs `GITHUB_USERNAME` and `GITHUB_TOKEN`. |
 | `ALERTS_POLL_CRON` | — | `* * * * *` | How often GitHub is polled for the alerts (cron, in `TZ`). |
 | `GOOGLE_CALENDAR_ID` | agenda | | Id of the calendar shared with the service account. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | agenda | | Path to the service account's JSON key file. **Secret.** |

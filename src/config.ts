@@ -197,7 +197,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
   };
 
   // Validé même sans section github : une valeur posée mais inutilisable est une erreur.
-  const marker = agentMarker(env.AGENT_PR_MARKER);
+  const marker = agentMarker(read('AGENT_PR_MARKER'));
   const githubVars = section('github', ['GITHUB_USERNAME', 'GITHUB_TOKEN']);
   const github: GitHubConfig | undefined = githubVars && {
     username: githubVars.GITHUB_USERNAME,
@@ -278,12 +278,13 @@ export function loadConfig(env: Env, logger: Logger): Config {
 }
 
 /**
- * `AGENT_PR_MARKER` : absent = {@link DEFAULT_AGENT_PR_MARKER}. Posé mais vide (ou fait d'espaces)
- * ou plus court que {@link MIN_AGENT_MARKER_LENGTH} : `ConfigError`, la valeur n'est pas citée.
+ * `AGENT_PR_MARKER`, déjà lu par `read()` (espaces retirés) : absent, vide ou fait d'espaces =
+ * {@link DEFAULT_AGENT_PR_MARKER}, comme toute autre variable. Non vide mais plus court que
+ * {@link MIN_AGENT_MARKER_LENGTH} : `ConfigError`, la valeur n'est pas citée. Le marqueur effectif
+ * n'est donc jamais vide.
  */
-function agentMarker(raw: string | undefined): string {
-  if (raw === undefined) return DEFAULT_AGENT_PR_MARKER;
-  const marker = raw.trim();
+function agentMarker(marker: string | undefined): string {
+  if (marker === undefined) return DEFAULT_AGENT_PR_MARKER;
   if (marker.length < MIN_AGENT_MARKER_LENGTH) {
     throw new ConfigError(
       'AGENT_PR_MARKER',
@@ -293,12 +294,22 @@ function agentMarker(raw: string | undefined): string {
   return marker;
 }
 
-/** `ALERTS_REPOS` : 1 à {@link MAX_ALERT_REPOS} dépôts `propriétaire/nom`, séparés par des virgules. */
+/**
+ * `ALERTS_REPOS` : 1 à {@link MAX_ALERT_REPOS} dépôts `propriétaire/nom`, séparés par des virgules.
+ * Espaces et éléments vides (virgule finale) ignorés ; un doublon est retiré, sans tenir compte de
+ * la casse (GitHub ne la distingue pas), et le premier est gardé. Le plafond compte après ce tri.
+ */
 function alertRepos(raw: string): string[] {
+  const seen = new Set<string>();
   const repos = raw
     .split(',')
     .map((repo) => repo.trim())
-    .filter((repo) => repo !== '');
+    .filter((repo) => {
+      const key = repo.toLowerCase();
+      if (repo === '' || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   if (repos.length === 0 || repos.length > MAX_ALERT_REPOS || !repos.every((r) => REPO.test(r))) {
     throw new ConfigError(
       'ALERTS_REPOS',

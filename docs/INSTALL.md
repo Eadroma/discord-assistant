@@ -148,9 +148,9 @@ Une URL invalide (http, identifiants, port) désactive le module, et le DM de sa
 
 Tous les trois utilisent le jeton GitHub de l'étape 3.
 
-- **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules. Chaque minute (`ALERTS_POLL_CRON`), le bot écrit dans le salon « CI en échec sur `main` » une fois par run en échec, et « CI verte · aucun changement demandé sur GitHub » une fois par nouvelle tête de PR qui remplit ces deux conditions. Le premier passage prend l'existant comme base, sans alerte.
+- **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules (espaces, virgule finale et doublons ignorés). Chaque minute (`ALERTS_POLL_CRON`), le bot écrit dans le salon « CI en échec sur `main` » une fois par run en échec, et « CI verte · aucun changement demandé sur GitHub » une fois par nouvelle tête de PR qui remplit ces deux conditions. Le premier passage prend l'existant comme base, sans alerte.
 - **`/pr`** : `DISCORD_GUILD_ID` (étape 2) et le scope `applications.commands` (étape 1.2). La commande liste tes PR ouvertes avec CI, relectures et ancienneté. Seul `OWNER_USER_ID` peut la lancer ; la réponse est éphémère (toi seul la vois).
-- **Bilan des PR des agents** : chaque lundi à 9 h (`AGENTS_REPORT_CRON`), un DM sur les PR de la semaine précédente signées par un agent, reconnues au texte `AGENT_PR_MARKER` dans leur description (par défaut, la ligne d'attribution « Generated with [Claude Code] »). Une valeur de moins de 8 caractères arrête le bot au démarrage. N'importe qui peut recopier ce texte dans une PR publique : cela ne fausse que le bilan.
+- **Bilan des PR des agents** : chaque lundi à 9 h (`AGENTS_REPORT_CRON`), un DM sur les PR de la semaine précédente signées par un agent, reconnues au texte `AGENT_PR_MARKER` dans leur description (par défaut, la ligne d'attribution « Generated with [Claude Code] »). Vide, elle vaut la valeur par défaut ; une valeur posée de moins de 8 caractères arrête le bot au démarrage. N'importe qui peut recopier ce texte dans une PR publique : cela ne fausse que le bilan.
 
 ---
 
@@ -382,7 +382,7 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
 | DM de santé : `alerts` : configuration incomplète, manque `GITHUB_TOKEN` | les alertes demandent aussi `GITHUB_USERNAME` et `GITHUB_TOKEN` (étape 3) |
 | `ConfigError [ALERTS_REPOS]` au démarrage | `ALERTS_REPOS` vide, plus de 10 dépôts, ou un élément qui n'est pas `propriétaire/nom` |
-| `ConfigError [AGENT_PR_MARKER]` au démarrage | `AGENT_PR_MARKER` posé mais vide ou de moins de 8 caractères : retire la ligne pour garder la valeur par défaut |
+| `ConfigError [AGENT_PR_MARKER]` au démarrage | `AGENT_PR_MARKER` de 1 à 7 caractères : allonge-le, ou retire la ligne pour garder la valeur par défaut |
 | `ConfigError [TZ]` au démarrage | `TZ` n'est pas un fuseau IANA (`Europe/Paris`, `UTC`…) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
 | `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |

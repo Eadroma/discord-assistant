@@ -184,4 +184,4 @@ Prettier ignore les `*.md` (tableaux alignés à la main).
 | 2026-12-26 | Commandes slash réservées à `OWNER_USER_ID`, sur un seul serveur (`DISCORD_GUILD_ID`), réponses éphémères | commandes globales | un seul utilisateur, aucune réponse visible des autres |
 | 2026-12-26 | Bilan de la semaine du dimanche précédent au samedi (décision du PO) | inclure le dimanche du bilan | le récap de 21 h du dimanche n'est pas enregistré à 20 h : chaque récap compte une fois |
 | 2026-12-26 | Disponibilité arrondie à l'inférieur, en dixièmes entiers (décision du PO) | arrondi au plus proche | même valeur que `/api/history` d'eadroma-dev ; « 100,0 % » seulement sans échec |
-| 2026-12-26 | `AGENT_PR_MARKER` d'au moins 8 caractères, refusé au chargement sinon | accepter toute valeur | un marqueur vide ferait compter toutes les PR |
+| 2026-12-26 | `AGENT_PR_MARKER` : vide = valeur par défaut (comme toute variable) ; posé, au moins 8 caractères, sinon refusé au chargement | accepter toute valeur ; refuser aussi le vide | le marqueur effectif n'est jamais vide (un marqueur vide ferait compter toutes les PR), sans exception à la règle « vide = absente » |

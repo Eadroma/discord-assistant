@@ -333,8 +333,28 @@ describe('loadConfig : AGENTS_REPORT_CRON et AGENT_PR_MARKER', () => {
     ).toMatchObject({ agentsCron: '0 8 * * 2', agentMarker: '<!-- agent-factice -->' });
   });
 
-  it.each(['', '   ', 'agent', '1234567'])(
-    'AGENT_PR_MARKER vide ou trop court (%j) : ConfigError, même sans section github',
+  it.each(['', '   ', '\t'])(
+    'AGENT_PR_MARKER vide (%j) : valeur par défaut, comme toute variable vide',
+    (marker) => {
+      expect(load({ ...BASE, ...GITHUB, AGENT_PR_MARKER: marker }).config.github?.agentMarker).toBe(
+        DEFAULT_AGENT_PR_MARKER,
+      );
+    },
+  );
+
+  it('AGENT_PR_MARKER vide sans section github : la config se charge, avec la valeur par défaut', () => {
+    const { config, logger } = load({ ...BASE, AGENT_PR_MARKER: '' });
+    expect(config.github).toBeUndefined();
+    expect(config.incomplete).toEqual([]);
+    expect(logger.byLevel('warn')).toEqual([]);
+    // Le bot démarre : main() ne lève pas de ConfigError (rien d'autre n'est lancé ici).
+    expect(load({ ...BASE, ...GITHUB, AGENT_PR_MARKER: '  ' }).config.github?.agentMarker).toBe(
+      DEFAULT_AGENT_PR_MARKER,
+    );
+  });
+
+  it.each(['a', 'agent', '1234567', '  1234567  '])(
+    'AGENT_PR_MARKER non vide de moins de 8 caractères (%j) : ConfigError, même sans section github',
     (marker) => {
       for (const env of [
         { ...BASE, ...GITHUB, AGENT_PR_MARKER: marker },
@@ -423,6 +443,25 @@ describe('loadConfig : section alerts', () => {
     expect(thrown).toBeInstanceOf(ConfigError);
     expect((thrown as ConfigError).code).toBe('ALERTS_REPOS');
     expect((thrown as Error).message).not.toContain('octo-user');
+  });
+
+  it('ALERTS_REPOS : virgule finale ignorée, doublons retirés sans tenir compte de la casse', () => {
+    expect(
+      load({
+        ...BASE,
+        ...GITHUB,
+        ...ALERTS,
+        ALERTS_REPOS: 'octo-user/demo-a,octo-user/demo-b,OCTO-USER/Demo-A, octo-user/demo-b ,',
+      }).config.alerts?.repos,
+    ).toEqual(['octo-user/demo-a', 'octo-user/demo-b']);
+  });
+
+  it('ALERTS_REPOS : le plafond de 10 compte après le retrait des doublons', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `octo-user/r${String(i)}`);
+    expect(
+      load({ ...BASE, ...GITHUB, ...ALERTS, ALERTS_REPOS: [...ten, 'octo-user/r0'].join(',') })
+        .config.alerts?.repos,
+    ).toEqual(ten);
   });
 
   it('dix dépôts : accepté', () => {
