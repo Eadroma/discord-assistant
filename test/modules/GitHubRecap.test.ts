@@ -130,7 +130,7 @@ describe('GitHubRecap : activité des autres', () => {
 });
 
 describe('GitHubRecap : compteurs du bilan de la semaine', () => {
-  function counted(now: Date) {
+  function counted(now: Date, activity?: FakeRepoActivityClient) {
     const github = new FakeGitHubClient();
     const messenger = new FakeMessenger();
     const logger = new FakeLogger();
@@ -138,6 +138,7 @@ describe('GitHubRecap : compteurs du bilan de la semaine', () => {
     const counters = new DailyCounters(state);
     const recap = new GitHubRecap({
       github,
+      activity,
       messenger,
       config: { cron: '0 21 * * *' },
       logger,
@@ -175,6 +176,40 @@ describe('GitHubRecap : compteurs du bilan de la semaine', () => {
       url: 'https://github.com/octo/prive/pull/5',
     },
   ];
+
+  it('enregistre les nouvelles étoiles de la section « Sur tes dépôts », sans les comptes', async () => {
+    const activity = new FakeRepoActivityClient();
+    activity.activity = {
+      issues: [],
+      stars: [
+        { repo: 'octo/demo', user: 'etoile-un', at: NOW },
+        { repo: 'octo/demo', user: 'etoile-deux', at: NOW },
+        { repo: 'octo/autre', user: 'etoile-trois', at: NOW },
+      ],
+      forks: [{ repo: 'octo/demo', user: 'fourche', at: NOW }],
+    };
+    const { state, counters, recap, logger } = counted(NOW, activity);
+    await recap.sendRecap();
+    expect(await counters.sum(['2026-12-25'], 'stars')).toEqual({ stars: 3 });
+    expect([...state.values.values()].join(' ')).not.toMatch(/etoile|fourche/);
+    expect(JSON.stringify(logger.entries)).not.toMatch(/etoile|octo\//);
+  });
+
+  it('section « Sur tes dépôts » en échec ou absente : aucune étoile comptée, le reste oui', async () => {
+    const activity = new FakeRepoActivityClient();
+    activity.error = Object.assign(new Error('échec'), { code: '502' });
+    const failing = counted(NOW, activity);
+    failing.github.events = events;
+    await failing.recap.sendRecap();
+    const without = counted(NOW);
+    without.github.events = events;
+    await without.recap.sendRecap();
+    for (const { counters } of [failing, without]) {
+      const totals = await counters.sum(['2026-12-25'], '');
+      expect(totals.stars).toBeUndefined();
+      expect(totals.commits).toBe(3);
+    }
+  });
 
   it('enregistre commits, PR fusionnées et commits par dépôt, sous le jour de Paris', async () => {
     // 23:30 UTC le 25 = 00:30 le 26 à Paris.

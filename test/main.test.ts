@@ -222,7 +222,7 @@ describe('buildModules', () => {
         ...(has('calendar') ? ['calendar'] : []),
         ...(has('sites') ? ['sites'] : []),
         ...(has('github') ? ['dependabot-alerts'] : []),
-        ...(has('github') || has('contact') ? ['weekly-report'] : []),
+        ...(has('github') || has('contact') || has('sites') ? ['weekly-report'] : []),
         'service-incidents',
         'bot-health',
       ]);
@@ -291,9 +291,9 @@ describe('buildModules', () => {
 });
 
 describe('buildModules : bilan de la semaine', () => {
-  it('une seule instance de DailyCounters, sur le StateStore partagé, pour les trois modules', () => {
+  it('une seule instance de DailyCounters, sur le StateStore partagé, pour les quatre modules', () => {
     const state = new InMemoryStateStore();
-    const modules = buildModules(configWith(['contact', 'github']), {
+    const modules = buildModules(configWith(['contact', 'github', 'sites']), {
       messenger: new FakeMessenger(),
       logger: new FakeLogger(),
       client: NO_CLIENT,
@@ -306,16 +306,16 @@ describe('buildModules : bilan de la semaine', () => {
     expect(weekly).toBeInstanceOf(DailyCounters);
     expect(field('contact', 'counters')).toBe(weekly);
     expect((field('github-recap', 'weekly') as { counters: unknown }).counters).toBe(weekly);
+    expect(field('sites', 'counters')).toBe(weekly);
     expect((weekly as { state: unknown }).state).toBe(state);
   });
 
-  it('WEEKLY_CRON est utilisé ; sans github ni contact, pas de bilan', () => {
+  it('WEEKLY_CRON est utilisé ; sites seuls : bilan ; sans github, contact ni sites : pas de bilan', () => {
     const modules = modulesFor(configWith(['contact'], { WEEKLY_CRON: '0 19 * * 6' }));
     expect(modules.find((m) => m.name === 'weekly-report')?.tasks?.map((t) => t.cron)).toEqual([
       '0 19 * * 6',
     ]);
-    expect(modulesFor(configWith(['calendar', 'sites'])).map((m) => m.name)).not.toContain(
-      'weekly-report',
-    );
+    expect(modulesFor(configWith(['sites'])).map((m) => m.name)).toContain('weekly-report');
+    expect(modulesFor(configWith(['calendar'])).map((m) => m.name)).not.toContain('weekly-report');
   });
 });

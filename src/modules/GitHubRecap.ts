@@ -54,7 +54,7 @@ export class GitHubRecap implements Module {
       ]);
       text = formatGitHubRecap(events, others);
       this.logger.info('récap GitHub prêt', { events: events.length });
-      await this.count(events, now);
+      await this.count(events, others, now);
     } catch (error) {
       // Seul le code est gardé : ni le message d'origine, ni l'URL, ni le jeton.
       const code = error instanceof GitHubError ? error.code : 'erreur';
@@ -66,10 +66,15 @@ export class GitHubRecap implements Module {
 
   /**
    * Compteurs du jour (fuseau `TZ`) pour le bilan de la semaine : commits, PR fusionnées, commits
-   * par dépôt. Des nombres et des noms de dépôts seulement ; un échec est journalisé (code seul)
-   * et n'empêche pas le récap.
+   * par dépôt, nouvelles étoiles (celles de la section « Sur tes dépôts », rien si elle est omise).
+   * Des nombres et des noms de dépôts seulement ; un échec est journalisé (code seul) et n'empêche
+   * pas le récap.
    */
-  private async count(events: readonly GitHubEvent[], now: Date): Promise<void> {
+  private async count(
+    events: readonly GitHubEvent[],
+    others: OthersActivity | undefined,
+    now: Date,
+  ): Promise<void> {
     if (this.weekly === undefined) return;
     const { counters, timezone } = this.weekly;
     const day = localDay(now, timezone);
@@ -86,6 +91,7 @@ export class GitHubRecap implements Module {
     try {
       await counters.increment(day, COUNTER.commits, commits);
       await counters.increment(day, COUNTER.mergedPrs, merged);
+      await counters.increment(day, COUNTER.stars, others?.stars.length ?? 0);
       for (const [repo, n] of byRepo) {
         await counters.increment(day, `${COUNTER.repoPrefix}${repo}`, n);
       }
