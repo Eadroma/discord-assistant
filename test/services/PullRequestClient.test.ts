@@ -458,6 +458,28 @@ describe('listPullRequestsClosedBetween', () => {
     expect(pr?.commitsAfterOpen).toBe(1);
   });
 
+  it('ne compte ni le commit d’ouverture seul, ni un commit de fusion ajouté après', async () => {
+    const commitsFor = (n: number) =>
+      n === 1
+        ? [{ commit: { committer: { date: '2026-01-01T10:00:00Z' } }, parents: [{}] }]
+        : [
+            { commit: { committer: { date: '2026-01-01T09:00:00Z' } }, parents: [{}] },
+            { commit: { committer: { date: '2026-01-01T12:00:00Z' } }, parents: [{}, {}] },
+          ];
+    const { prs } = closed(
+      [1, 2].map((n) =>
+        item(n, { closed_at: '2026-01-01T15:00:00Z', created_at: '2026-01-01T10:00:00Z' }),
+      ),
+      (url) => {
+        if (url.pathname.endsWith('/reviews')) return json([]);
+        const match = /\/pulls\/(\d+)\/commits$/.exec(url.pathname);
+        return match ? json(commitsFor(Number(match[1]))) : undefined;
+      },
+    );
+    const result = (await prs.listPullRequestsClosedBetween(FROM, TO)).pullRequests;
+    expect(result.map((pr) => pr.commitsAfterOpen)).toEqual([0, 0]);
+  });
+
   it('lit les commits sur plusieurs pages', async () => {
     const commits = Array.from({ length: 150 }, () => ({
       commit: { committer: { date: '2026-01-01T14:00:00Z' } },

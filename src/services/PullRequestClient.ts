@@ -56,8 +56,9 @@ export interface ClosedPullRequest {
   readonly commitsAfterFirstReview: number | undefined;
   /**
    * Commits dont la date de committer est postérieure à l'ouverture de la PR : les corrections
-   * poussées pendant la relecture, y compris quand elle se fait hors de GitHub. Mêmes cas
-   * `undefined` et même approximation (rebase) que `commitsAfterFirstReview`.
+   * poussées pendant la relecture, y compris quand elle se fait hors de GitHub. Les commits de
+   * fusion (deux parents, « Update branch ») ne comptent pas. Mêmes cas `undefined` et même
+   * approximation (rebase) que `commitsAfterFirstReview`.
    */
   readonly commitsAfterOpen: number | undefined;
 }
@@ -219,16 +220,19 @@ export class GitHubPullRequestClient implements PullRequestClient {
       // L'une après l'autre : au plus une requête en vol par PR détaillée.
       const reviews = await this.pages(`${path}/reviews`, (body) => body);
       const commits = await this.pages(`${path}/commits`, (body) => body);
-      const dates = commits.flatMap((c) => {
+      const dated = commits.flatMap((c) => {
         const commit = isRecord(c) && isRecord(c.commit) ? c.commit : undefined;
         const committer = commit && isRecord(commit.committer) ? commit.committer : undefined;
         const at = committer && date(committer, 'date');
-        return at === undefined ? [] : [at];
+        // Deux parents ou plus : un commit de fusion (« Update branch »), pas une correction.
+        const merge = isRecord(c) && Array.isArray(c.parents) && c.parents.length > 1;
+        return at === undefined ? [] : [{ at, merge }];
       });
+      const dates = dated.map((c) => c.at);
       const first = firstReviewAt(reviews);
       return {
         commitsAfterFirstReview: first === undefined ? 0 : dates.filter((at) => at > first).length,
-        commitsAfterOpen: dates.filter((at) => at > openedAt).length,
+        commitsAfterOpen: dated.filter((c) => !c.merge && c.at > openedAt).length,
       };
     } catch (error) {
       // Ni dépôt (il peut être privé), ni URL, ni en-têtes : le code seulement.

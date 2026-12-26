@@ -6,7 +6,10 @@ export const NO_AGENT_PRS = "Aucune PR d'agent cette semaine.";
 export interface AgentStats {
   readonly merged: number;
   readonly closedUnmerged: number;
-  /** PR avec au moins un commit poussé après leur ouverture (corrections de relecture). */
+  /**
+   * PR avec au moins un commit poussé après leur ouverture, hors commits de fusion. Chiffre
+   * indicatif : un rebase le surestime.
+   */
   readonly rewritten: number;
   /** PR dont les commits ont pu être lus (les autres ne comptent pas dans `rewritten`). */
   readonly measured: number;
@@ -60,7 +63,7 @@ export function formatAgentsReport(report: AgentsReport): string {
     title,
     `- Fusionnées : ${String(total.merged)}`,
     `- Fermées sans fusion : ${String(total.closedUnmerged)}`,
-    `- Corrigées après ouverture : ${String(total.rewritten)} sur ${String(total.measured)} mesurées`,
+    `- Corrigées après ouverture (indicatif) : ${String(total.rewritten)} sur ${String(total.measured)} mesurées`,
   ];
   if (report.medianMergeMs !== undefined) {
     lines.push(`- Délai médian ouverture → fusion : ${formatDuration(report.medianMergeMs)}`);

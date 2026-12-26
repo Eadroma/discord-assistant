@@ -49,7 +49,7 @@ describe('formatAgentsReport', () => {
         '**PR des agents, semaine du 2026-12-14**',
         '- Fusionnées : 3',
         '- Fermées sans fusion : 1',
-        '- Corrigées après ouverture : 2 sur 3 mesurées',
+        '- Corrigées après ouverture (indicatif) : 2 sur 3 mesurées',
         '- Délai médian ouverture → fusion : 3 h 20',
         '',
         '**Par dépôt**',
