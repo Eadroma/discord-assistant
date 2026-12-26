@@ -72,6 +72,11 @@ async function recapOn(ctx: ReturnType<typeof setup>, daysBefore: number, events
   await ctx.recap.sendRecap();
 }
 
+/** Du dimanche 20 au samedi 26 décembre : la semaine du bilan du dimanche 27. */
+function daysEndingAtSaturday(): string[] {
+  return ['20', '21', '22', '23', '24', '25', '26'].map((d) => `2026-12-${d}`);
+}
+
 describe('WeeklyReport', () => {
   it('déclare la tâche weekly-report avec le cron de la config', () => {
     const { report } = setup();
@@ -163,7 +168,7 @@ describe('WeeklyReport', () => {
     expect(logged).not.toMatch(/prive-secret|Titre de PR|message de commit/);
     expect(
       ctx.logger.entries.find((e) => e.message === 'bilan de la semaine envoyé')?.context,
-    ).toEqual({ commits: 2, mergedPrs: 1, contacts: 0, repos: 1 });
+    ).toEqual({ commits: 2, mergedPrs: 1, contacts: 0, stars: 0, repos: 1, sites: 0 });
     // Le store ne garde que des nombres et des noms de dépôts.
     const stored = [...ctx.state.values.values()].join(' ');
     expect(stored).not.toMatch(/Titre de PR|message de commit/);
@@ -178,6 +183,70 @@ describe('WeeklyReport', () => {
     await ctx.report.report();
     expect(ctx.messenger.sent[0]).toContain('du 20 au 26 décembre');
     expect(ctx.messenger.sent[0]).toContain('- Messages de contact : 1');
+  });
+
+  it('fenêtre du dimanche précédent au samedi : une activité du dimanche compte une seule fois, dans le bilan suivant', async () => {
+    const ctx = setup();
+    // Dimanche 27, 10 h à Paris, avant le bilan de 20 h.
+    await ctx.counters.increment('2026-12-27', 'commits', 4);
+    const sundays = [0, 7, 14].map((weeks) => new Date(SUNDAY.getTime() + weeks * DAY));
+    for (const sunday of sundays) {
+      ctx.at(sunday);
+      await ctx.report.report();
+    }
+    expect(ctx.messenger.sent.map((text) => text.split('\n'))).toEqual([
+      [QUIET_WEEK],
+      ['**Bilan de la semaine, du 27 décembre au 2 janvier**', '- Commits : 4'],
+      [QUIET_WEEK],
+    ]);
+  });
+
+  it('les dates affichées sont exactement la fenêtre comptée', async () => {
+    const ctx = setup();
+    // Un poids par jour : la somme dit quels jours ont été comptés.
+    await ctx.counters.increment('2026-12-19', 'contacts', 1); // samedi d'avant : hors fenêtre
+    await ctx.counters.increment('2026-12-20', 'contacts', 2); // premier jour affiché
+    await ctx.counters.increment('2026-12-26', 'contacts', 4); // dernier jour affiché
+    await ctx.counters.increment('2026-12-27', 'contacts', 8); // jour du bilan : hors fenêtre
+    ctx.at(SUNDAY);
+    await ctx.report.report();
+    expect(ctx.messenger.sent[0]?.split('\n')).toEqual([
+      '**Bilan de la semaine, du 20 au 26 décembre**',
+      '- Messages de contact : 6',
+    ]);
+  });
+
+  it('sites et étoiles : disponibilité sur 7 jours, une ligne par site, étoiles additionnées', async () => {
+    const ctx = setup();
+    // Vérifié toutes les 5 min (288 par jour), en panne 1 h (12 échecs) le mardi 22.
+    for (const day of daysEndingAtSaturday()) {
+      await ctx.counters.increment(day, 'siteChecks:demo-a', 288);
+      await ctx.counters.increment(day, 'siteUp:demo-a', day === '2026-12-22' ? 276 : 288);
+      await ctx.counters.increment(day, 'siteChecks:demo-b', 288);
+      await ctx.counters.increment(day, 'siteUp:demo-b', 288);
+    }
+    await ctx.counters.increment('2026-12-21', 'stars', 2);
+    await ctx.counters.increment('2026-12-24', 'stars', 1);
+    ctx.at(SUNDAY);
+    await ctx.report.report();
+    expect(ctx.messenger.sent[0]?.split('\n')).toEqual([
+      '**Bilan de la semaine, du 20 au 26 décembre**',
+      '- Étoiles : 3 nouvelles étoiles',
+      '- Sites :',
+      '  - demo\\-a : 99,4 %',
+      '  - demo\\-b : 100,0 %',
+    ]);
+    expect(
+      ctx.logger.entries.find((e) => e.message === 'bilan de la semaine envoyé')?.context,
+    ).toEqual({ commits: 0, mergedPrs: 0, contacts: 0, stars: 3, repos: 0, sites: 2 });
+  });
+
+  it('aucune vérification ni étoile : ni section « Sites » ni ligne « Étoiles »', async () => {
+    const ctx = setup();
+    await ctx.counters.increment('2026-12-23', 'commits', 1);
+    ctx.at(SUNDAY);
+    await ctx.report.report();
+    expect(ctx.messenger.sent[0]).not.toMatch(/Sites|toile/);
   });
 
   it('purge en échec : avertissement avec le code, le bilan est déjà parti', async () => {

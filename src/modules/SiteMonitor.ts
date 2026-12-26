@@ -1,6 +1,7 @@
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
 import { formatSiteDown, formatSiteRecovered } from '../format/sites.js';
+import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { StateStore } from '../services/StateStore.js';
 import {
@@ -28,6 +29,8 @@ export interface SiteMonitorDeps {
   readonly config: SiteMonitorConfig;
   readonly logger: Logger;
   readonly now?: () => Date;
+  /** Compteurs du bilan de la semaine (#32) ; absent = rien n'est compté. */
+  readonly counters?: DailyCounters | undefined;
 }
 
 export const DEFAULT_SITES_CRON = '*/5 * * * *';
@@ -61,6 +64,7 @@ export class SiteMonitor implements Module {
   private readonly timezone: string;
   private readonly logger: Logger;
   private readonly now: () => Date;
+  private readonly counters: DailyCounters | undefined;
   private running = false;
 
   public constructor(deps: SiteMonitorDeps) {
@@ -71,6 +75,7 @@ export class SiteMonitor implements Module {
     this.timezone = deps.config.timezone;
     this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
+    this.counters = deps.counters;
     this.tasks = [{ name: 'check', cron: deps.config.cron, run: () => this.tick() }];
   }
 
@@ -119,6 +124,34 @@ export class SiteMonitor implements Module {
     }
     // Un site absent de la liste perd son état, sans DM.
     await this.writeStates(after);
+    await this.count(sites, results, now);
+  }
+
+  /**
+   * Compteurs du jour (fuseau `TZ`) pour la disponibilité de la semaine : une vérification par
+   * site sondé, et un succès s'il a répondu. Un passage ignoré (le précédent tournait encore) ou un
+   * hôte refusé ne compte pas. Clés par id de site (forme sûre) ; un échec est journalisé (code
+   * seul) et n'arrête pas la surveillance.
+   */
+  private async count(
+    sites: readonly Site[],
+    results: readonly ({ ok: boolean } | undefined)[],
+    now: Date,
+  ): Promise<void> {
+    if (this.counters === undefined) return;
+    const day = localDay(now, this.timezone);
+    try {
+      for (const [i, site] of sites.entries()) {
+        const result = results[i];
+        if (result === undefined) continue;
+        await this.counters.increment(day, `${COUNTER.siteChecksPrefix}${site.id}`);
+        if (result.ok) await this.counters.increment(day, `${COUNTER.siteUpPrefix}${site.id}`);
+      }
+    } catch (error) {
+      this.logger.warn('compteurs de disponibilité non enregistrés', {
+        code: errorCode(error) ?? 'erreur',
+      });
+    }
   }
 
   private async onSuccess(site: Site, previous: SiteState, now: Date): Promise<SiteState> {

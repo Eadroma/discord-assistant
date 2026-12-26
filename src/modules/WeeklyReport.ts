@@ -57,21 +57,34 @@ export class WeeklyReport implements Module {
       .map(([key, commits]) => ({ repo: key.slice(COUNTER.repoPrefix.length), commits }))
       .sort((a, b) => b.commits - a.commits || a.repo.localeCompare(b.repo))
       .slice(0, TOP_REPOS);
+    const sites = Object.entries(totals)
+      .filter(([key, n]) => key.startsWith(COUNTER.siteChecksPrefix) && n > 0)
+      .map(([key, checks]) => {
+        const id = key.slice(COUNTER.siteChecksPrefix.length);
+        return { id, checks, up: value(`${COUNTER.siteUpPrefix}${id}`) };
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
     const summary = {
       commits: value(COUNTER.commits),
       mergedPrs: value(COUNTER.mergedPrs),
       contacts: value(COUNTER.contacts),
+      stars: value(COUNTER.stars),
     };
     await this.messenger.send(
       formatWeeklyReport({
         from: days[0] ?? today,
         to: days.at(-1) ?? today,
         topRepos,
+        sites,
         ...summary,
       }),
     );
     // Nombres seulement : aucun nom de dépôt au journal (un dépôt peut être privé).
-    this.logger.info('bilan de la semaine envoyé', { ...summary, repos: topRepos.length });
+    this.logger.info('bilan de la semaine envoyé', {
+      ...summary,
+      repos: topRepos.length,
+      sites: sites.length,
+    });
 
     try {
       const removed = await this.counters.purgeBefore(addDays(today, -KEPT_DAYS));

@@ -109,9 +109,11 @@ export function sitesModule(
   messenger: OwnerMessenger,
   logger: Logger,
   state: StateStore,
+  counters?: DailyCounters,
 ): SiteMonitor | undefined {
   if (!config.sites) return undefined;
   return new SiteMonitor({
+    counters,
     status: new HttpStatusClient({ url: config.sites.url }),
     prober: new HttpSiteProber(),
     messenger,
@@ -139,16 +141,16 @@ export function dependabotModule(
 }
 
 /**
- * Bilan de la semaine si github ou contact est configuré (sinon rien à compter). Reçoit la même
+ * Bilan de la semaine si github, contact ou sites est configuré (sinon rien à compter). Reçoit la même
  * instance de `DailyCounters` que les modules qui comptent.
  */
 export function weeklyModule(
-  config: Pick<Config, 'github' | 'contact' | 'weekly' | 'timezone'>,
+  config: Pick<Config, 'github' | 'contact' | 'sites' | 'weekly' | 'timezone'>,
   messenger: OwnerMessenger,
   logger: Logger,
   counters: DailyCounters,
 ): WeeklyReport | undefined {
-  if (!config.github && !config.contact) return undefined;
+  if (!config.github && !config.contact && !config.sites) return undefined;
   return new WeeklyReport({
     counters,
     messenger,
@@ -220,7 +222,7 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
     contactModule(config, messenger, logger, client, state, counters),
     githubModule(config, messenger, logger, counters),
     calendarModule(config, messenger, logger),
-    sitesModule(config, messenger, logger, state),
+    sitesModule(config, messenger, logger, state, counters),
     dependabotModule(config, messenger, logger, state),
     weeklyModule(config, messenger, logger, counters),
   ];

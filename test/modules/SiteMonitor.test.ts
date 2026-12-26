@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LIST_KEY, SiteMonitor, STATE_KEY } from '../../src/modules/SiteMonitor.js';
+import { DailyCounters } from '../../src/services/DailyCounters.js';
 import {
   HttpSiteProber,
   StatusError,
@@ -379,5 +380,129 @@ describe('SiteMonitor', () => {
     const { messenger, pass } = setup({ state });
     await pass(500);
     expect(messenger.sent).toEqual([]);
+  });
+});
+
+describe('SiteMonitor : compteurs du bilan de la semaine', () => {
+  /** SiteMonitor avec compteurs ; `answers` par hôte (200 par défaut). */
+  function counted(
+    options: { sites?: Site[]; state?: InMemoryStateStore; prober?: SiteProber } = {},
+  ) {
+    const answers = new Map<string, FakeAnswer>();
+    const fake = fakeFetch((url) => answers.get(new URL(url).hostname) ?? 200);
+    const status = new FakeStatusClient();
+    status.sites = options.sites ?? [SITE_A, SITE_B];
+    const state = options.state ?? new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    const logger = new FakeLogger();
+    const messenger = new FakeMessenger();
+    let now = START;
+    const monitor = new SiteMonitor({
+      status,
+      prober: options.prober ?? new HttpSiteProber({ fetch: fake.fetch }),
+      messenger,
+      state,
+      config: { cron: '*/5 * * * *', timezone: 'Europe/Paris' },
+      logger,
+      now: () => now,
+      counters,
+    });
+    const pass = async (answerA: FakeAnswer, answerB: FakeAnswer = 200) => {
+      answers.set(SITE_A.host, answerA);
+      answers.set(SITE_B.host, answerB);
+      await monitor.tick();
+      now = new Date(now.getTime() + FIVE_MIN);
+    };
+    const at = (date: Date) => {
+      now = date;
+    };
+    return { monitor, status, state, counters, logger, messenger, pass, at };
+  }
+
+  it('une vérification par site sondé, un succès par réponse correcte', async () => {
+    const { counters, pass } = counted();
+    await pass(200);
+    await pass(500);
+    await pass('timeout', 404);
+    await pass(200);
+    expect(await counters.sum(['2026-01-01'], 'site')).toEqual({
+      'siteChecks:demo-a': 4,
+      'siteUp:demo-a': 2,
+      'siteChecks:demo-b': 4,
+      'siteUp:demo-b': 3,
+    });
+  });
+
+  it('compte le jour du fuseau TZ : 23:30 UTC le 1er = le 2 à Paris', async () => {
+    const { counters, pass, at } = counted({ sites: [SITE_A] });
+    at(new Date('2026-01-01T23:30:00Z'));
+    await pass(200);
+    expect(await counters.sum(['2026-01-01'], '')).toEqual({});
+    expect(await counters.sum(['2026-01-02'], '')).toEqual({
+      'siteChecks:demo-a': 1,
+      'siteUp:demo-a': 1,
+    });
+  });
+
+  it('un passage ignoré (le précédent tourne encore) ne compte ni vérification ni succès', async () => {
+    let release: () => void = () => undefined;
+    let probes = 0;
+    const prober: SiteProber = {
+      probe: () => {
+        probes++;
+        if (probes > 1) return Promise.resolve({ ok: true });
+        return new Promise<ProbeResult>((resolve) => {
+          release = () => {
+            resolve({ ok: true });
+          };
+        });
+      },
+    };
+    const { monitor, counters } = counted({ sites: [SITE_A], prober });
+    const first = monitor.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await monitor.tick(); // ignoré
+    release();
+    await first;
+    expect(await counters.sum(['2026-01-01'], '')).toEqual({
+      'siteChecks:demo-a': 1,
+      'siteUp:demo-a': 1,
+    });
+  });
+
+  it('un hôte refusé n’est pas compté', async () => {
+    const { counters, pass } = counted({
+      sites: [SITE_A, { id: 'piege', name: 'Piège', host: '127.0.0.1' }],
+    });
+    await pass(200);
+    expect(Object.keys(await counters.sum(['2026-01-01'], ''))).toEqual([
+      'siteChecks:demo-a',
+      'siteUp:demo-a',
+    ]);
+  });
+
+  it('le store ne garde que des nombres sous l’id du site : ni hôte, ni nom', async () => {
+    const { state, pass } = counted({ sites: [SITE_A] });
+    await pass(500);
+    const day = state.values.get('weekly:2026-01-01');
+    expect(day).toBe(JSON.stringify({ 'siteChecks:demo-a': 1 }));
+    expect(day).not.toMatch(/eadroma\.dev|Démo/);
+  });
+
+  it('compteur en échec : avertissement avec le code, la surveillance continue', async () => {
+    const state = new InMemoryStateStore();
+    const failing = new InMemoryStateStore();
+    failing.get = (key) =>
+      key.startsWith('weekly:')
+        ? Promise.reject(Object.assign(new Error('disque'), { code: 'EIO' }))
+        : state.get(key);
+    failing.set = (key, value) => state.set(key, value);
+    const { messenger, logger, pass } = counted({ sites: [SITE_A], state: failing });
+    await pass(500);
+    await pass(500);
+    expect(messenger.sent).toHaveLength(1);
+    expect(state.values.has(STATE_KEY)).toBe(true);
+    const warnings = logger.byLevel('warn').filter((e) => e.message.startsWith('compteurs'));
+    expect(warnings.map((e) => e.context)).toEqual([{ code: 'EIO' }, { code: 'EIO' }]);
   });
 });

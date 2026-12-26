@@ -4,8 +4,8 @@ import type { StateStore } from './StateStore.js';
 export const DAY_KEY_PREFIX = 'weekly:';
 
 /**
- * Noms des compteurs du bilan de la semaine, écrits par GitHubRecap et ContactNotifier, lus par
- * WeeklyReport (les modules ne s'importent pas entre eux).
+ * Noms des compteurs du bilan de la semaine, écrits par GitHubRecap, ContactNotifier et
+ * SiteMonitor, lus par WeeklyReport (les modules ne s'importent pas entre eux).
  */
 export const COUNTER = {
   commits: 'commits',
@@ -13,6 +13,11 @@ export const COUNTER = {
   /** Préfixe des commits par dépôt : `repo:<propriétaire/nom>` (jamais journalisé). */
   repoPrefix: 'repo:',
   contacts: 'contacts',
+  /** Nouvelles étoiles reçues, lues par le récap quotidien (section « Sur tes dépôts »). */
+  stars: 'stars',
+  /** Préfixes par site : vérifications faites, et celles réussies (`siteChecks:<id>`). */
+  siteChecksPrefix: 'siteChecks:',
+  siteUpPrefix: 'siteUp:',
 } as const;
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
