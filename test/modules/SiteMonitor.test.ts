@@ -481,6 +481,28 @@ describe('SiteMonitor : compteurs du bilan de la semaine', () => {
     ]);
   });
 
+  it('au milieu de la liste, un hôte refusé et un sondage sans résultat ne comptent pas ; les suivants oui', async () => {
+    const SITE_X: Site = { id: 'demo-x', name: 'Démo X', host: 'demo-x.eadroma.dev' };
+    // Sondage sans résultat pour demo-x (contrat rompu) : c'est la garde `result === undefined`.
+    const prober: SiteProber = {
+      probe: (host): Promise<ProbeResult> => {
+        if (host === SITE_X.host) return Promise.resolve(undefined as unknown as ProbeResult);
+        return Promise.resolve(host === SITE_B.host ? { ok: false, code: '500' } : { ok: true });
+      },
+    };
+    const { counters, logger, pass } = counted({
+      sites: [SITE_A, { id: 'piege', name: 'Piège', host: '127.0.0.1' }, SITE_X, SITE_B],
+      prober,
+    });
+    await pass(200);
+    expect(await counters.sum(['2026-01-01'], '')).toEqual({
+      'siteChecks:demo-a': 1,
+      'siteUp:demo-a': 1,
+      'siteChecks:demo-b': 1,
+    });
+    expect(logger.byLevel('warn').map((e) => e.message)).toEqual(['hôte refusé, site ignoré']);
+  });
+
   it('le store ne garde que des nombres sous l’id du site : ni hôte, ni nom', async () => {
     const { state, pass } = counted({ sites: [SITE_A] });
     await pass(500);

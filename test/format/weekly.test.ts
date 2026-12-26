@@ -88,12 +88,45 @@ describe('formatWeeklyReport', () => {
 
   it.each([
     [99_404, 100_000, '99,4'],
-    [9_996, 10_000, '100,0'],
+    [9_996, 10_000, '99,9'], // 99,96 : arrondi à l'inférieur, pas 100,0
+    [1_999, 2_000, '99,9'], // exemple de /api/history
+    [99_999, 100_000, '99,9'],
+    [2_004, 2_016, '99,4'], // 99,40476… : pas 99,3
+    [994, 1_000, '99,4'], // 99,4 exact : pas 99,3 par erreur de flottant
+    [287, 288, '99,6'],
     [0, 12, '0,0'],
-    [2, 3, '66,7'],
-  ])('arrondi à une décimale, virgule : %i / %i → %s %%', (up, checks, shown) => {
+    [2, 3, '66,6'],
+    [12, 12, '100,0'],
+  ])('arrondi à l’inférieur à une décimale, virgule : %i / %i → %s %%', (up, checks, shown) => {
     expect(formatWeeklyReport({ ...EMPTY, sites: [{ id: 'demo-a', checks, up }] })).toContain(
       `  - demo\\-a : ${shown} %`,
+    );
+  });
+
+  it('« 100,0 % » seulement sans aucun échec, même sur un très grand nombre de vérifications', () => {
+    for (let checks = 1; checks <= 3_000; checks++) {
+      const failed = formatWeeklyReport({ ...EMPTY, sites: [{ id: 'a', checks, up: checks - 1 }] });
+      expect(failed).not.toContain('100,0 %');
+    }
+    expect(
+      formatWeeklyReport({ ...EMPTY, sites: [{ id: 'a', checks: 10_000_000, up: 9_999_999 }] }),
+    ).toContain('  - a : 99,9 %');
+  });
+
+  it('aucun flottant ne fait perdre un dixième : n dixièmes exacts s’affichent tels quels', () => {
+    for (let tenths = 0; tenths <= 1_000; tenths++) {
+      const text = formatWeeklyReport({
+        ...EMPTY,
+        sites: [{ id: 'a', checks: 1_000, up: tenths }],
+      });
+      const shown = `${String(Math.floor(tenths / 10))},${String(tenths % 10)}`;
+      expect(text).toContain(`  - a : ${shown} %`);
+    }
+  });
+
+  it('un seul site, à 0 vérification : « Semaine calme »', () => {
+    expect(formatWeeklyReport({ ...EMPTY, sites: [{ id: 'demo-a', checks: 0, up: 0 }] })).toBe(
+      QUIET_WEEK,
     );
   });
 
@@ -112,7 +145,7 @@ describe('formatWeeklyReport', () => {
     );
   });
 
-  it('plus de succès que de vérifications (état abîmé) : borné à 100 %', () => {
+  it('plus de succès que de vérifications (état corrompu) : borné à 100,0 %', () => {
     expect(
       formatWeeklyReport({ ...EMPTY, sites: [{ id: 'demo-a', checks: 10, up: 12 }] }),
     ).toContain('  - demo\\-a : 100,0 %');

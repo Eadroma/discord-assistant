@@ -18,12 +18,6 @@ export interface WeeklyTotals {
 
 export const QUIET_WEEK = 'Semaine calme';
 
-/** 1 décimale, virgule : 99,404 → « 99,4 », 99,96 → « 100,0 ». */
-const PERCENT_FORMAT = new Intl.NumberFormat('fr-FR', {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-
 const DAY_FORMAT = new Intl.DateTimeFormat('fr-FR', {
   day: 'numeric',
   month: 'long',
@@ -60,10 +54,16 @@ export function formatWeeklyReport(totals: WeeklyTotals): string {
   return [`**Bilan de la semaine, ${range(totals.from, totals.to)}**`, ...lines].join('\n');
 }
 
-/** Succès / vérifications en %, une décimale (succès borné à [0, vérifications]). */
+/**
+ * Succès / vérifications en %, arrondi à l'inférieur à une décimale, avec une virgule : 99,96 →
+ * « 99,9 », et « 100,0 » seulement sans aucun échec. Même calcul que `/api/history` du site
+ * (`Math.floor(ok * 1000 / checks) / 10`), en dixièmes entiers : aucune erreur de flottant ne peut
+ * faire passer 99,4 à 99,3. Succès borné à [0, vérifications].
+ */
 function availability(up: number, checks: number): string {
   const ok = Math.min(Math.max(up, 0), checks);
-  return PERCENT_FORMAT.format((ok / checks) * 100);
+  const tenths = Math.floor((ok * 1000) / checks);
+  return `${String(Math.floor(tenths / 10))},${String(tenths % 10)}`;
 }
 
 /** « du 20 au 26 décembre », ou « du 28 décembre au 3 janvier ». */
