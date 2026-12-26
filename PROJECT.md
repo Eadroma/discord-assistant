@@ -114,7 +114,7 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 
 ## 8. Git et tickets
 - Branche : `<type>/<n°>-<slug>`. Commits : Conventional Commits.
-- Une PR = un ticket. Relecture Reviewer obligatoire, plus Sécurité sur tout ce qui touche jetons, données personnelles, CI ou déploiement. L'équipe fusionne elle-même vers `main` toute PR relue avec CI verte, zones du §9 et CI comprises. Les actions du §9 hors PR (secrets, bascule de domaine, passage en public) restent au propriétaire.
+- Une PR = un ticket. Relecture Reviewer obligatoire, plus Sécurité sur tout ce qui touche jetons, données personnelles, CI ou déploiement. L'équipe fusionne elle-même vers `main` toute PR validée par les relecteurs requis (aucun point bloquant ouvert) avec CI verte, zones du §9 et CI comprises. Les actions du §9 hors PR restent au propriétaire.
 
 ## 9. Zones sensibles (avis humain)
 - Secrets (jeton du bot, jeton GitHub, clé du compte de service Google) : uniquement dans `/etc/discord-assistant/env` et `/etc/discord-assistant/google-sa.json` sur le serveur (mode 600, propriétaire = utilisateur du service). Saisis par le propriétaire, jamais par un agent.
