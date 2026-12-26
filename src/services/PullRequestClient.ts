@@ -45,8 +45,12 @@ export interface ClosedPullRequest {
   /** Description de la PR (marqueur d'agent), `''` si vide. */
   readonly body: string;
   /**
-   * Commits dont la date est postérieure à la première relecture ; `0` sans relecture ;
-   * `undefined` si le détail n'a pas pu être lu ou si la PR dépasse {@link MAX_DETAILED}.
+   * Commits dont la date de committer est postérieure à la première relecture (même définition
+   * que `reviewed` : approbation, changements demandés ou relecture rejetée ; un simple
+   * commentaire ne compte pas) ; `0` sans relecture ; `undefined` si le détail n'a pas pu être lu
+   * ou si la PR dépasse {@link MAX_DETAILED}. Approximation : l'API ne donne pas la date de push.
+   * Après un rebase, tous les commits réécrits prennent une date de committer récente : le chiffre
+   * est alors surestimé.
    */
   readonly commitsAfterFirstReview: number | undefined;
 }
@@ -87,6 +91,9 @@ const SHA = /^[0-9a-f]{40}$/;
 /** Login GitHub : rien qui puisse ajouter un qualificatif à la recherche. */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPOS_PREFIX = 'https://api.github.com/repos/';
+
+/** Relectures qui comptent (`reviewed`, première relecture) : pas `COMMENTED` ni `PENDING`. */
+const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 
 const FAILED_CONCLUSIONS = new Set([
   'failure',
@@ -154,7 +161,9 @@ export class GitHubPullRequestClient implements PullRequestClient {
     if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from >= to) {
       throw new GitHubError('invalid-range');
     }
-    const range = `${isoSeconds(from)}..${isoSeconds(to)}`;
+    // La recherche est à la seconde : borne basse arrondie en dessous, haute au-dessus, puis
+    // filtrage exact sur `[from, to[` ci-dessous.
+    const range = `${isoSeconds(from)}..${isoSeconds(new Date(Math.ceil(to.getTime() / 1000) * 1000))}`;
     const { items, truncated } = await this.search(`is:pr user:${this.login()} closed:${range}`);
     const found = items.flatMap((item) => {
       const base = searchItem(item);
@@ -311,7 +320,7 @@ function latestVerdicts(reviews: unknown[]): Map<string, string> {
     const login = str(review.user, 'login');
     const state = str(review, 'state');
     if (login === undefined || state === undefined) continue;
-    if (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED') {
+    if (VERDICTS.has(state)) {
       verdicts.set(login, state);
     }
   }
@@ -322,7 +331,7 @@ function latestVerdicts(reviews: unknown[]): Map<string, string> {
 function firstReviewAt(reviews: unknown[]): Date | undefined {
   let first: Date | undefined;
   for (const review of reviews) {
-    if (!isRecord(review) || str(review, 'state') === 'PENDING') continue;
+    if (!isRecord(review) || !VERDICTS.has(str(review, 'state') ?? '')) continue;
     const at = date(review, 'submitted_at');
     if (at !== undefined && (first === undefined || at < first)) first = at;
   }

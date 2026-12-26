@@ -243,6 +243,13 @@ describe('getPullRequestStatus', () => {
     const dismissed = status({
       reviews: [review('d', 'CHANGES_REQUESTED'), review('d', 'DISMISSED')],
     });
+    const approvedThenDismissed = status({
+      reviews: [review('e', 'APPROVED'), review('e', 'DISMISSED')],
+    });
+    expect(await approvedThenDismissed.prs.getPullRequestStatus(REPO, 7)).toMatchObject({
+      changesRequested: false,
+      reviewed: false,
+    });
     expect(await dismissed.prs.getPullRequestStatus(REPO, 7)).toMatchObject({
       changesRequested: false,
     });
@@ -344,10 +351,87 @@ describe('listPullRequestsClosedBetween', () => {
         merged: true,
         closedAt: new Date('2026-01-01T15:00:00Z'),
         body: 'Généré par un agent <!-- agent -->',
-        commitsAfterFirstReview: 2,
+        // Le commentaire de 12:00 ne compte pas : première relecture à 14:00, un seul commit après.
+        commitsAfterFirstReview: 1,
       },
       expect.objectContaining({ number: 2, merged: false, body: '', commitsAfterFirstReview: 0 }),
     ]);
+  });
+
+  it('un simple commentaire n’est pas une première relecture', async () => {
+    const { prs } = closed([item(1, { closed_at: '2026-01-01T15:00:00Z' })], (url) => {
+      if (url.pathname.endsWith('/reviews')) {
+        return json([
+          { state: 'COMMENTED', submitted_at: '2026-01-01T10:00:00Z', user: { login: 'r' } },
+          { state: 'PENDING', submitted_at: '2026-01-01T10:30:00Z', user: { login: 'r' } },
+        ]);
+      }
+      if (url.pathname.endsWith('/commits')) {
+        return json([{ commit: { committer: { date: '2026-01-01T11:00:00Z' } } }]);
+      }
+      return undefined;
+    });
+    const [pr] = (await prs.listPullRequestsClosedBetween(FROM, TO)).pullRequests;
+    expect(pr?.commitsAfterFirstReview).toBe(0);
+  });
+
+  it('bornes avec millisecondes : recherche élargie à la seconde, filtre exact sur [from, to[', async () => {
+    const from = new Date('2026-01-01T00:00:00.500Z');
+    const to = new Date('2026-01-01T12:00:00.500Z');
+    const { prs, searches } = closed(
+      [
+        item(1, { closed_at: '2026-01-01T00:00:00.200Z' }),
+        item(2, { closed_at: '2026-01-01T00:00:00.700Z' }),
+        item(3, { closed_at: '2026-01-01T12:00:00.300Z' }),
+        item(4, { closed_at: '2026-01-01T12:00:00.500Z' }),
+      ],
+      (url) => (url.pathname.endsWith('/reviews') ? json([]) : undefined),
+    );
+    const result = await prs.listPullRequestsClosedBetween(from, to);
+    expect(new URL(searches()[0]?.url ?? '').searchParams.get('q')).toBe(
+      `is:pr user:${USER} closed:2026-01-01T00:00:00Z..2026-01-01T12:00:01Z`,
+    );
+    expect(result.pullRequests.map((p) => p.number)).toEqual([2, 3]);
+  });
+
+  it(`30 PR fermées : ${String(MAX_DETAILED)} détaillées, au plus ${String(MAX_DETAILED)} requêtes simultanées`, async () => {
+    const items = Array.from({ length: 30 }, (_, i) =>
+      item(i + 1, { closed_at: '2026-01-01T12:00:00Z' }),
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const calls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      calls.push(url);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      const path = new URL(url).pathname;
+      if (path === '/search/issues') return json({ total_count: 30, items });
+      if (path.endsWith('/reviews')) {
+        return json([{ state: 'APPROVED', submitted_at: '2026-01-01T11:00:00Z' }]);
+      }
+      if (path.endsWith('/commits')) return json([]);
+      return json({}, 404);
+    };
+    const prs = new GitHubPullRequestClient({
+      username: USER,
+      token: TOKEN,
+      logger: new FakeLogger(),
+      fetch,
+    });
+    const result = await prs.listPullRequestsClosedBetween(FROM, TO);
+
+    expect(result.pullRequests).toHaveLength(30);
+    const detailed = result.pullRequests.filter((p) => p.commitsAfterFirstReview !== undefined);
+    expect(detailed.map((p) => p.number)).toEqual(
+      Array.from({ length: MAX_DETAILED }, (_, i) => i + 1),
+    );
+    expect(calls.filter((u) => u.includes('/search/issues'))).toHaveLength(1);
+    expect(calls.filter((u) => u.includes('/reviews'))).toHaveLength(MAX_DETAILED);
+    expect(calls.filter((u) => u.includes('/commits'))).toHaveLength(MAX_DETAILED);
+    expect(maxInFlight).toBeLessThanOrEqual(MAX_DETAILED);
   });
 
   it('lit les commits sur plusieurs pages', async () => {
