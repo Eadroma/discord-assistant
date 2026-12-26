@@ -10,7 +10,9 @@ import { DependabotAlerts } from './modules/DependabotAlerts.js';
 import { GitHubRecap } from './modules/GitHubRecap.js';
 import { ServiceIncidents } from './modules/ServiceIncidents.js';
 import { SiteMonitor } from './modules/SiteMonitor.js';
+import { WeeklyReport } from './modules/WeeklyReport.js';
 import { GoogleCalendarClient } from './services/CalendarClient.js';
+import { DailyCounters } from './services/DailyCounters.js';
 import { DependabotRestClient } from './services/DependabotClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
 import { GitHubHttp } from './services/GitHubHttp.js';
@@ -45,6 +47,7 @@ export function contactModule(
   logger: Logger,
   client: ChannelsClient,
   state: StateStore,
+  counters?: DailyCounters,
 ): ContactNotifier | undefined {
   if (!config.contact) return undefined;
   return new ContactNotifier({
@@ -54,14 +57,16 @@ export function contactModule(
     logger: logger.child('contact'),
     state,
     history: channelHistory(client, config.contact.channelId),
+    counters,
   });
 }
 
 /** Module récap GitHub si sa section de config existe, sinon `undefined` (module non enregistré). */
 export function githubModule(
-  config: Pick<Config, 'github'>,
+  config: Pick<Config, 'github' | 'timezone'>,
   messenger: OwnerMessenger,
   logger: Logger,
+  counters?: DailyCounters,
 ): GitHubRecap | undefined {
   if (!config.github) return undefined;
   return new GitHubRecap({
@@ -79,6 +84,7 @@ export function githubModule(
     messenger,
     config: config.github,
     logger: logger.child('github-recap'),
+    weekly: counters && { counters, timezone: config.timezone },
   });
 }
 
@@ -129,6 +135,25 @@ export function dependabotModule(
     state,
     config: { cron: config.github.dependabotCron },
     logger: logger.child('dependabot'),
+  });
+}
+
+/**
+ * Bilan de la semaine si github ou contact est configuré (sinon rien à compter). Reçoit la même
+ * instance de `DailyCounters` que les modules qui comptent.
+ */
+export function weeklyModule(
+  config: Pick<Config, 'github' | 'contact' | 'weekly' | 'timezone'>,
+  messenger: OwnerMessenger,
+  logger: Logger,
+  counters: DailyCounters,
+): WeeklyReport | undefined {
+  if (!config.github && !config.contact) return undefined;
+  return new WeeklyReport({
+    counters,
+    messenger,
+    config: { cron: config.weekly.cron, timezone: config.timezone },
+    logger: logger.child('weekly'),
   });
 }
 
@@ -189,12 +214,15 @@ export interface ModuleDeps {
  */
 export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   const { messenger, logger, client, state, disabledModules } = deps;
+  // Une seule instance, sur le StateStore partagé : ses increment passent l'un après l'autre.
+  const counters = new DailyCounters(state);
   const optional: (Module | undefined)[] = [
-    contactModule(config, messenger, logger, client, state),
-    githubModule(config, messenger, logger),
+    contactModule(config, messenger, logger, client, state, counters),
+    githubModule(config, messenger, logger, counters),
     calendarModule(config, messenger, logger),
     sitesModule(config, messenger, logger, state),
     dependabotModule(config, messenger, logger, state),
+    weeklyModule(config, messenger, logger, counters),
   ];
   return [
     ...optional.filter((module): module is Module => module !== undefined),

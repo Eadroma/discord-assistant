@@ -31,6 +31,10 @@ export interface IncidentsConfig {
   readonly cron: string;
 }
 
+export interface WeeklyConfig {
+  readonly cron: string;
+}
+
 export interface CalendarConfig {
   readonly calendarId: string;
   readonly credentialsPath: string;
@@ -58,6 +62,8 @@ export interface Config {
   readonly sites: SitesConfig | undefined;
   /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
   readonly incidents: IncidentsConfig;
+  /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github ou contact est configuré. */
+  readonly weekly: WeeklyConfig;
   /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
   readonly incomplete: readonly IncompleteSection[];
 }
@@ -71,6 +77,7 @@ export const DEFAULTS = {
   HEALTH_CRON: '0 9 * * *',
   DEPENDABOT_CRON: '0 9 * * *',
   INCIDENTS_CRON: '*/15 * * * *',
+  WEEKLY_CRON: '0 20 * * 0',
 } as const;
 
 /**
@@ -193,6 +200,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
   }
 
   const incidents: IncidentsConfig = { cron: cronExpression('INCIDENTS_CRON') };
+  const weekly: WeeklyConfig = { cron: cronExpression('WEEKLY_CRON') };
 
   return {
     discordToken,
@@ -204,6 +212,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
     calendar,
     sites,
     incidents,
+    weekly,
     incomplete,
   };
 }

@@ -14,6 +14,7 @@ import { BotHealth } from '../src/modules/BotHealth.js';
 import { CalendarRecap } from '../src/modules/CalendarRecap.js';
 import { ContactNotifier } from '../src/modules/ContactNotifier.js';
 import { GitHubRecap } from '../src/modules/GitHubRecap.js';
+import { DailyCounters } from '../src/services/DailyCounters.js';
 import { RepoActivityRestClient } from '../src/services/RepoActivityClient.js';
 import { FakeLogger } from './doubles/FakeLogger.js';
 import { FakeMessenger } from './doubles/FakeMessenger.js';
@@ -69,7 +70,7 @@ describe('contactModule', () => {
 describe('githubModule', () => {
   it('ne crée pas de module sans section github', () => {
     expect(
-      githubModule({ github: undefined }, new FakeMessenger(), new FakeLogger()),
+      githubModule({ github: undefined, timezone: 'UTC' }, new FakeMessenger(), new FakeLogger()),
     ).toBeUndefined();
   });
 
@@ -83,7 +84,7 @@ describe('githubModule', () => {
       healthCron: '0 9 * * *',
     };
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const module = githubModule({ github }, new FakeMessenger(), new FakeLogger());
+    const module = githubModule({ github, timezone: 'UTC' }, new FakeMessenger(), new FakeLogger());
     expect(module).toBeInstanceOf(GitHubRecap);
     expect(module?.name).toBe('github-recap');
     expect(module?.tasks.map((t) => [t.name, t.cron])).toEqual([['daily-recap', '0 21 * * *']]);
@@ -221,6 +222,7 @@ describe('buildModules', () => {
         ...(has('calendar') ? ['calendar'] : []),
         ...(has('sites') ? ['sites'] : []),
         ...(has('github') ? ['dependabot-alerts'] : []),
+        ...(has('github') || has('contact') ? ['weekly-report'] : []),
         'service-incidents',
         'bot-health',
       ]);
@@ -285,5 +287,35 @@ describe('buildModules', () => {
     for (const sections of COMBINATIONS) {
       expect(modulesFor(configWith(sections)).at(-1)).toBeInstanceOf(BotHealth);
     }
+  });
+});
+
+describe('buildModules : bilan de la semaine', () => {
+  it('une seule instance de DailyCounters, sur le StateStore partagé, pour les trois modules', () => {
+    const state = new InMemoryStateStore();
+    const modules = buildModules(configWith(['contact', 'github']), {
+      messenger: new FakeMessenger(),
+      logger: new FakeLogger(),
+      client: NO_CLIENT,
+      state,
+      disabledModules: () => [],
+    });
+    const field = (name: string, key: string): unknown =>
+      (modules.find((m) => m.name === name) as unknown as Record<string, unknown>)[key];
+    const weekly = field('weekly-report', 'counters');
+    expect(weekly).toBeInstanceOf(DailyCounters);
+    expect(field('contact', 'counters')).toBe(weekly);
+    expect((field('github-recap', 'weekly') as { counters: unknown }).counters).toBe(weekly);
+    expect((weekly as { state: unknown }).state).toBe(state);
+  });
+
+  it('WEEKLY_CRON est utilisé ; sans github ni contact, pas de bilan', () => {
+    const modules = modulesFor(configWith(['contact'], { WEEKLY_CRON: '0 19 * * 6' }));
+    expect(modules.find((m) => m.name === 'weekly-report')?.tasks?.map((t) => t.cron)).toEqual([
+      '0 19 * * 6',
+    ]);
+    expect(modulesFor(configWith(['calendar', 'sites'])).map((m) => m.name)).not.toContain(
+      'weekly-report',
+    );
   });
 });

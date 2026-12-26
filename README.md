@@ -14,6 +14,7 @@ It is a single-user bot: anyone can run their own copy with their own configurat
 - **Dependabot alerts.** Every day at 09:00 (configurable), one DM with the open Dependabot alerts never reported before, most severe first. Nothing on days without a new alert.
 - **Website monitoring.** Every 5 minutes (configurable), the bot reads the list of sites from your website's status route (`STATUS_URL`) and checks each one. A DM when a site has been down for two checks in a row, another when it is back, with the outage duration.
 - **Service incidents.** Every 15 minutes (configurable), the public status pages of GitHub, Discord and Vercel: a DM when an incident touches a tracked component, another when it is resolved. Always on, no setting needed.
+- **Weekly report.** Every Sunday at 20:00 (configurable), one DM adding up the 7 days before: commits, merged pull requests, the 3 most active repositories and contact messages received. Empty sections are left out; a week with nothing at all is a single line, "Semaine calme". Each daily GitHub recap counts in exactly one weekly report.
 - **Bot health.** At startup, one DM listing the features that are turned off because of incomplete or invalid settings, or because they failed to start. With the GitHub features, a daily check of the token's expiry date: a DM 7 days before, the day before, once it has expired, and once if GitHub rejects the token (401).
 - **Morning agenda.** Every day at 07:30 (configurable), the events of the day from a Google Calendar shared read-only with a service account: all-day events first, then timed ones with their place.
 
@@ -74,7 +75,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `DISCORD_TOKEN` | always | | Bot token (Discord developer portal, Bot tab). **Secret.** |
 | `OWNER_USER_ID` | always | | Your Discord user id (17 to 20 digits): the DM recipient. |
 | `TZ` | — | `Europe/Paris` | Time zone of the scheduled recaps. |
-| `STATE_DIR` | — | `./state` | Folder of the bot's state file (`state.json`): the id of the last contact message handled, the Dependabot alerts and incidents already reported (as `owner/repo#number` and status-page ids), the sites' up/down state and the token-expiry reminders already sent. Never any message content. |
+| `STATE_DIR` | — | `./state` | Folder of the bot's state file (`state.json`): the id of the last contact message handled, the Dependabot alerts and incidents already reported (as `owner/repo#number` and status-page ids), the sites' up/down state, the token-expiry reminders already sent, and the daily counters of the weekly report (numbers and repository names, kept 14 days). Never any message content. |
 | `CONTACT_CHANNEL_ID` | contact relay | | Id of the channel the contact form posts to. |
 | `CONTACT_WEBHOOK_ID` | contact relay | | Id of the contact form's webhook: only its messages are forwarded. It is the number after `/webhooks/` in the webhook URL; never copy what follows (the webhook token, a secret). |
 | `GITHUB_USERNAME` | GitHub features | | Account whose activity is summarized. |
@@ -87,6 +88,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `AGENDA_CRON` | — | `30 7 * * *` | When the agenda is sent (cron, in `TZ`). |
 | `STATUS_URL` | website monitoring | | Your website's status route, in https, without credentials or port. For the author's site: exactly `https://eadroma.dev/api/status`. The bot follows no redirect: with a URL that redirects (`www.` answers 307), the site list is never read and nothing is monitored (the log shows code 307). |
 | `SITES_CRON` | — | `*/5 * * * *` | How often the sites are checked (cron, in `TZ`). |
+| `WEEKLY_CRON` | — | `0 20 * * 0` | When the weekly report is sent (cron, in `TZ`). The report is on when the contact relay or the GitHub features are configured. |
 | `INCIDENTS_CRON` | — | `*/15 * * * *` | How often the GitHub, Discord and Vercel status pages are read (cron, in `TZ`). |
 
 A feature whose variables are all empty is skipped with an info line; a partly filled one is skipped with a warning naming the missing variables. An invalid `STATUS_URL` turns website monitoring off the same way. The health DM lists both at startup. An invalid value (a malformed id or cron expression, for example) stops the bot at startup with a message naming the variable, never its value.

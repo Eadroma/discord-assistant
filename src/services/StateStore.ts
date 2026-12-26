@@ -8,6 +8,18 @@ export interface StateStore {
   /** Valeur de `key`, ou `undefined` si elle n'existe pas (ou si le fichier est absent ou illisible). */
   get(key: string): Promise<string | undefined>;
   set(key: string, value: string): Promise<void>;
+  /** Supprime `key` ; sans effet si elle n'existe pas. */
+  delete(key: string): Promise<void>;
+  /**
+   * Clés qui commencent par `prefix` (triées). Un préfixe vide est refusé (`RangeError`) : chaque
+   * module ne liste que ses propres clés.
+   */
+  keys(prefix: string): Promise<string[]>;
+}
+
+/** Refuse un préfixe vide : lister tout l'état n'est jamais voulu. */
+export function checkPrefix(prefix: string): void {
+  if (prefix === '') throw new RangeError('keys() demande un préfixe non vide');
 }
 
 export interface JsonFileStateStoreDeps {
@@ -42,9 +54,38 @@ export class JsonFileStateStore implements StateStore {
   }
 
   public set(key: string, value: string): Promise<void> {
+    return this.update((state) => {
+      state[key] = value;
+      return true;
+    });
+  }
+
+  public delete(key: string): Promise<void> {
+    return this.update((state) => {
+      if (!Object.hasOwn(state, key)) return false;
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- clé d'un objet plat lu du fichier
+      delete state[key];
+      return true;
+    });
+  }
+
+  public async keys(prefix: string): Promise<string[]> {
+    checkPrefix(prefix);
+    // Même file que les écritures : la liste voit toutes les écritures déjà demandées.
+    await this.writes;
+    return Object.keys(await this.read())
+      .filter((key) => key.startsWith(prefix))
+      .sort();
+  }
+
+  /**
+   * Lecture, modification puis écriture atomique, dans la file des écritures. `change` renvoie
+   * `false` s'il n'a rien modifié : le fichier n'est alors pas réécrit.
+   */
+  private update(change: (state: Record<string, string>) => boolean): Promise<void> {
     const write = this.writes.then(async () => {
       const state = await this.read();
-      state[key] = value;
+      if (!change(state)) return;
       await this.writeAtomic(`${JSON.stringify(state, null, 2)}\n`);
     });
     // Une écriture ratée n'empêche pas les suivantes ; l'appelant reçoit son erreur.

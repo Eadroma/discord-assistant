@@ -16,7 +16,7 @@ Où va chaque secret :
 | Jeton GitHub | oui | `/etc/discord-assistant/env` (`GITHUB_TOKEN`) |
 | Clé JSON du compte de service Google | oui | `/etc/discord-assistant/google-sa.json` |
 
-Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage.
+Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage. Le bilan de la semaine (`WEEKLY_CRON`, dimanche 20 h par défaut) s'active dès que le relais de contact ou les modules GitHub sont configurés : il additionne les 7 jours qui précèdent le jour du bilan (commits, PR fusionnées, dépôts les plus actifs, messages de contact). Ses compteurs quotidiens restent 14 jours dans `state.json` : des nombres et des noms de dépôts, jamais un titre ni un message.
 
 ---
 
@@ -253,6 +253,9 @@ AGENDA_CRON=30 7 * * *
 # Surveillance des sites (vide = désactivé) : exactement l'URL qui répond 200, sans www
 STATUS_URL=https://eadroma.dev/api/status
 SITES_CRON=*/5 * * * *
+
+# Bilan de la semaine (actif avec le module contact ou les modules GitHub)
+WEEKLY_CRON=0 20 * * 0
 
 # Incidents GitHub, Discord et Vercel (toujours actif)
 INCIDENTS_CRON=*/15 * * * *

@@ -4,6 +4,7 @@ import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ModuleEvents } from '../core/Module.js';
 import { formatContactMessage } from '../format/contact.js';
 import { splitMessage } from '../format/split.js';
+import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { StateStore } from '../services/StateStore.js';
 
@@ -41,6 +42,8 @@ export interface ContactNotifierDeps {
   /** Garde l'id du dernier message traité, jamais de contenu. */
   readonly state: StateStore;
   readonly history: ContactHistory;
+  /** Compteur de contacts du bilan de la semaine (#31) ; absent = rien n'est compté. */
+  readonly counters?: DailyCounters | undefined;
 }
 
 /**
@@ -70,6 +73,7 @@ export class ContactNotifier implements Module {
   private readonly logger: Logger;
   private readonly state: StateStore;
   private readonly history: ContactHistory;
+  private readonly counters: DailyCounters | undefined;
   private warnedEmpty = false;
   private warnedUnexpectedWebhook = false;
   /** Dernier message traité par ce processus (rattrapage ou direct). */
@@ -88,6 +92,7 @@ export class ContactNotifier implements Module {
     this.logger = deps.logger;
     this.state = deps.state;
     this.history = deps.history;
+    this.counters = deps.counters;
   }
 
   public stop(): Promise<void> {
@@ -128,13 +133,35 @@ export class ContactNotifier implements Module {
         await this.messenger.send(chunk);
         sent++;
       }
+      await this.countContact(message);
       return 'sent';
     } catch (error) {
       this.logger.error('échec du DM de contact', {
         messageId: message.id,
         code: errorCode(error) ?? 'inconnu',
       });
-      return sent > 0 ? 'partial' : 'failed';
+      if (sent > 0) {
+        await this.countContact(message);
+        return 'partial';
+      }
+      return 'failed';
+    }
+  }
+
+  /**
+   * +1 au compteur de contacts du jour où le message a été posté (fuseau `TZ`) : un message
+   * rattrapé après une coupure compte pour son jour. Un nombre seulement ; un échec est journalisé
+   * (code seul) et n'empêche rien.
+   */
+  private async countContact(message: Message): Promise<void> {
+    if (this.counters === undefined) return;
+    const at = message.createdAt instanceof Date ? message.createdAt : new Date();
+    try {
+      await this.counters.increment(localDay(at, this.timezone), COUNTER.contacts, 1);
+    } catch (error) {
+      this.logger.warn('compteur de contacts non enregistré', {
+        code: errorCode(error) ?? 'erreur',
+      });
     }
   }
 

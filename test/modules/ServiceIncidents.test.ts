@@ -178,6 +178,8 @@ describe('ServiceIncidents', () => {
         failWrites
           ? Promise.reject(Object.assign(new Error('disque'), { code: 'ENOSPC' }))
           : state.set(key, value),
+      delete: (key) => state.delete(key),
+      keys: (prefix) => state.keys(prefix),
     };
     const { pages, messenger, logger, run } = setup({ state: failing });
     pages.github = summary('github', [incident('abcd1234', [{ id: ACTIONS }])]);

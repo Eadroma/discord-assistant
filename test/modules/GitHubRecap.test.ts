@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { NO_GITHUB_ACTIVITY } from '../../src/format/github.js';
 import { GitHubRecap } from '../../src/modules/GitHubRecap.js';
-import { GitHubError } from '../../src/services/GitHubClient.js';
+import { DailyCounters } from '../../src/services/DailyCounters.js';
+import { GitHubError, type GitHubEvent } from '../../src/services/GitHubClient.js';
 import { FakeGitHubClient } from '../doubles/FakeGitHubClient.js';
 import { FakeRepoActivityClient } from '../doubles/FakeRepoActivityClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
 const NOW = new Date('2026-12-25T20:00:00Z');
 
@@ -124,5 +126,104 @@ describe('GitHubRecap : activité des autres', () => {
     const { messenger, recap } = setup();
     await recap.sendRecap();
     expect(messenger.sent).toEqual([NO_GITHUB_ACTIVITY]);
+  });
+});
+
+describe('GitHubRecap : compteurs du bilan de la semaine', () => {
+  function counted(now: Date) {
+    const github = new FakeGitHubClient();
+    const messenger = new FakeMessenger();
+    const logger = new FakeLogger();
+    const state = new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    const recap = new GitHubRecap({
+      github,
+      messenger,
+      config: { cron: '0 21 * * *' },
+      logger,
+      now: () => now,
+      weekly: { counters, timezone: 'Europe/Paris' },
+    });
+    return { github, messenger, logger, state, counters, recap };
+  }
+
+  const events: GitHubEvent[] = [
+    {
+      kind: 'push',
+      repo: 'octo/prive',
+      createdAt: NOW,
+      branch: 'main',
+      commits: { count: 3, messages: ['message secret'] },
+    },
+    { kind: 'push', repo: 'octo/autre', createdAt: NOW, branch: 'main', commits: undefined },
+    {
+      kind: 'pull_request',
+      repo: 'octo/prive',
+      createdAt: NOW,
+      action: 'merged',
+      number: 4,
+      title: 'Titre secret',
+      url: 'https://github.com/octo/prive/pull/4',
+    },
+    {
+      kind: 'pull_request',
+      repo: 'octo/prive',
+      createdAt: NOW,
+      action: 'opened',
+      number: 5,
+      title: 'Autre titre',
+      url: 'https://github.com/octo/prive/pull/5',
+    },
+  ];
+
+  it('enregistre commits, PR fusionnées et commits par dépôt, sous le jour de Paris', async () => {
+    // 23:30 UTC le 25 = 00:30 le 26 à Paris.
+    const { github, state, counters, recap, logger } = counted(new Date('2026-12-25T23:30:00Z'));
+    github.events = events;
+    await recap.sendRecap();
+    expect(await counters.sum(['2026-12-26'], '')).toEqual({
+      commits: 3,
+      mergedPrs: 1,
+      'repo:octo/prive': 3,
+    });
+    expect(state.values.has('weekly:2026-12-25')).toBe(false);
+    const stored = [...state.values.values()].join(' ');
+    expect(stored).not.toMatch(/secret|titre/i);
+    expect(JSON.stringify(logger.entries)).not.toContain('octo/');
+  });
+
+  it('récap en erreur : rien n’est compté', async () => {
+    const { github, state, recap } = counted(NOW);
+    github.error = new GitHubError('503');
+    await recap.sendRecap();
+    expect(state.writes).toEqual([]);
+  });
+
+  it('compteurs en échec : le récap part quand même, avertissement avec le code', async () => {
+    const github = new FakeGitHubClient();
+    github.events = events;
+    const messenger = new FakeMessenger();
+    const logger = new FakeLogger();
+    const state = new InMemoryStateStore();
+    const recap = new GitHubRecap({
+      github,
+      messenger,
+      config: { cron: '0 21 * * *' },
+      logger,
+      now: () => NOW,
+      weekly: {
+        counters: new DailyCounters({
+          get: () => Promise.reject(Object.assign(new Error('disque'), { code: 'EIO' })),
+          set: (k, v) => state.set(k, v),
+          delete: (k) => state.delete(k),
+          keys: (p) => state.keys(p),
+        }),
+        timezone: 'Europe/Paris',
+      },
+    });
+    await recap.sendRecap();
+    expect(messenger.sent).toHaveLength(1);
+    expect(messenger.sent[0]).toContain('octo/prive');
+    expect(logger.byLevel('warn')[0]?.context).toEqual({ code: 'EIO' });
   });
 });

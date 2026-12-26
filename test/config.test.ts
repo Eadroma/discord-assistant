@@ -28,6 +28,7 @@ describe('loadConfig', () => {
       calendar: undefined,
       sites: undefined,
       incidents: { cron: '*/15 * * * *' },
+      weekly: { cron: '0 20 * * 0' },
       incomplete: [],
     });
     expect(logger.byLevel('warn')).toHaveLength(0);
@@ -137,6 +138,7 @@ describe('loadConfig', () => {
     ['HEALTH_CRON', GITHUB],
     ['SITES_CRON', SITES],
     ['INCIDENTS_CRON', {}],
+    ['WEEKLY_CRON', {}],
   ])('refuse un %s invalide en nommant la variable, sans sa valeur', (name, section) => {
     const invalid = 'valeur-cron-invalide';
     let thrown: unknown;
@@ -159,7 +161,9 @@ describe('loadConfig', () => {
       HEALTH_CRON: '30 8 * * *',
       SITES_CRON: '*/10 * * * *',
       INCIDENTS_CRON: '*/30 * * * *',
+      WEEKLY_CRON: '0 19 * * 6',
     });
+    expect(config.weekly.cron).toBe('0 19 * * 6');
     expect(config.github?.dependabotCron).toBe('0 8 * * 1');
     expect(config.github?.healthCron).toBe('30 8 * * *');
     expect(config.sites?.cron).toBe('*/10 * * * *');

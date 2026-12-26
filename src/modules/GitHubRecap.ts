@@ -2,7 +2,8 @@ import type { GitHubConfig } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
 import { formatGitHubRecap, formatGitHubUnavailable } from '../format/github.js';
-import { GitHubError, type GitHubClient } from '../services/GitHubClient.js';
+import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
+import { GitHubError, type GitHubClient, type GitHubEvent } from '../services/GitHubClient.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { OthersActivity, RepoActivityClient } from '../services/RepoActivityClient.js';
 
@@ -15,6 +16,8 @@ export interface GitHubRecapDeps {
   readonly config: Pick<GitHubConfig, 'cron'>;
   readonly logger: Logger;
   readonly now?: () => Date;
+  /** Compteurs du bilan de la semaine (#31) ; absent = rien n'est compté. */
+  readonly weekly?: { readonly counters: DailyCounters; readonly timezone: string } | undefined;
 }
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -28,8 +31,10 @@ export class GitHubRecap implements Module {
   private readonly messenger: OwnerMessenger;
   private readonly logger: Logger;
   private readonly now: () => Date;
+  private readonly weekly: GitHubRecapDeps['weekly'];
 
   public constructor(deps: GitHubRecapDeps) {
+    this.weekly = deps.weekly;
     this.github = deps.github;
     this.activity = deps.activity;
     this.messenger = deps.messenger;
@@ -39,7 +44,8 @@ export class GitHubRecap implements Module {
   }
 
   public async sendRecap(): Promise<void> {
-    const since = new Date(this.now().getTime() - WINDOW_MS);
+    const now = this.now();
+    const since = new Date(now.getTime() - WINDOW_MS);
     let text: string;
     try {
       const [events, others] = await Promise.all([
@@ -48,6 +54,7 @@ export class GitHubRecap implements Module {
       ]);
       text = formatGitHubRecap(events, others);
       this.logger.info('récap GitHub prêt', { events: events.length });
+      await this.count(events, now);
     } catch (error) {
       // Seul le code est gardé : ni le message d'origine, ni l'URL, ni le jeton.
       const code = error instanceof GitHubError ? error.code : 'erreur';
@@ -55,6 +62,38 @@ export class GitHubRecap implements Module {
       text = formatGitHubUnavailable(code);
     }
     await this.messenger.send(text);
+  }
+
+  /**
+   * Compteurs du jour (fuseau `TZ`) pour le bilan de la semaine : commits, PR fusionnées, commits
+   * par dépôt. Des nombres et des noms de dépôts seulement ; un échec est journalisé (code seul)
+   * et n'empêche pas le récap.
+   */
+  private async count(events: readonly GitHubEvent[], now: Date): Promise<void> {
+    if (this.weekly === undefined) return;
+    const { counters, timezone } = this.weekly;
+    const day = localDay(now, timezone);
+    const byRepo = new Map<string, number>();
+    let merged = 0;
+    for (const event of events) {
+      if (event.kind === 'push' && event.commits !== undefined) {
+        byRepo.set(event.repo, (byRepo.get(event.repo) ?? 0) + event.commits.count);
+      } else if (event.kind === 'pull_request' && event.action === 'merged') {
+        merged++;
+      }
+    }
+    const commits = [...byRepo.values()].reduce((sum, n) => sum + n, 0);
+    try {
+      await counters.increment(day, COUNTER.commits, commits);
+      await counters.increment(day, COUNTER.mergedPrs, merged);
+      for (const [repo, n] of byRepo) {
+        await counters.increment(day, `${COUNTER.repoPrefix}${repo}`, n);
+      }
+    } catch (error) {
+      this.logger.warn('compteurs de la semaine non enregistrés', {
+        code: errorCode(error) ?? 'erreur',
+      });
+    }
   }
 
   /** Activité des autres, ou `undefined` (section omise) si le client manque ou échoue. */
