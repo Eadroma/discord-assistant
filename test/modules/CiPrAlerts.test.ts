@@ -127,7 +127,7 @@ describe('CiPrAlerts : CI de main', () => {
     github.runs.set(REPO, [run(10, 'failure')]);
     await alerts.tick();
     expect(channel.sent).toEqual([]);
-    expect(JSON.parse(state.values.get(RUNS_KEY) ?? '{}')).toEqual({ [REPO]: [10] });
+    expect(JSON.parse(state.values.get(RUNS_KEY) ?? '{}')).toEqual({ [REPO]: ['10'] });
   });
 
   it('CI rouge : une seule alerte, dans le salon, puis rien au passage suivant', async () => {
@@ -203,16 +203,17 @@ describe('CiPrAlerts : CI de main', () => {
   });
 });
 
-describe('CiPrAlerts : PR prêtes', () => {
-  it('PR prête (CI verte, aucun changement demandé) : une alerte, une seule', async () => {
+describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
+  it('CI verte et aucun changement demandé : une alerte, une seule', async () => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
     await alerts.tick();
     expect(texts(channel)).toEqual([
       [
-        '**PR prête** · `octo-user/projet` #7',
+        '**CI verte · aucun changement demandé sur GitHub** · `octo-user/projet` #7',
         'PR 7',
         '<https://github.com/octo-user/projet/pull/7>',
       ].join('\n'),
@@ -226,14 +227,16 @@ describe('CiPrAlerts : PR prêtes', () => {
     ['changements demandés', { changesRequested: true }],
   ] as const)('pas d’alerte : %s', async (_label, fields) => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7, fields));
     await alerts.tick();
     expect(channel.sent).toEqual([]);
   });
 
-  it('nouveau commit, puis à nouveau prête : une nouvelle alerte', async () => {
+  it('nouveau commit, puis de nouveau verte : une nouvelle alerte', async () => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
@@ -246,8 +249,9 @@ describe('CiPrAlerts : PR prêtes', () => {
     expect(channel.sent).toHaveLength(2);
   });
 
-  it('même tête, prête puis non prête puis prête : pas de second message', async () => {
+  it('même tête, verte puis changements demandés puis verte : pas de second message', async () => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
@@ -261,6 +265,7 @@ describe('CiPrAlerts : PR prêtes', () => {
   it('redémarrage : une PR déjà signalée ne l’est pas à nouveau', async () => {
     const state = new InMemoryStateStore();
     const first = setup({ state });
+    await first.alerts.tick(); // premier passage sans PR : base vide
     first.pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     first.pullRequests.statuses.set(`${REPO}#7`, status(7));
     await first.alerts.tick();
@@ -274,17 +279,19 @@ describe('CiPrAlerts : PR prêtes', () => {
 
   it('ignore les brouillons et les dépôts hors ALERTS_REPOS, sans lire leur statut', async () => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = {
       pullRequests: [pr(1, { draft: true }), pr(2, { repo: 'octo-user/autre' })],
       truncated: false,
     };
     await alerts.tick();
-    expect(pullRequests.calls).toEqual(['open']);
+    expect(pullRequests.calls.filter((c) => c.startsWith('status'))).toEqual([]);
     expect(channel.sent).toEqual([]);
   });
 
   it('oublie une PR fermée, sauf si la liste est incomplète', async () => {
     const { alerts, pullRequests, state } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
@@ -303,6 +310,7 @@ describe('CiPrAlerts : PR prêtes', () => {
 
   it(`lit au plus ${String(MAX_PRS_PER_TICK)} statuts par passage, à tour de rôle`, async () => {
     const { alerts, pullRequests, channel } = setup();
+    await alerts.tick(); // premier passage sans PR : base vide
     const count = MAX_PRS_PER_TICK + 3;
     pullRequests.open = {
       pullRequests: Array.from({ length: count }, (_, i) => pr(i + 1)),
@@ -326,6 +334,170 @@ describe('CiPrAlerts : PR prêtes', () => {
     pullRequests.error = new GitHubError('403');
     await alerts.tick();
     expect(logger.byLevel('warn').map((e) => e.context)).toContainEqual({ code: '403' });
+  });
+});
+
+describe('CiPrAlerts : base, Re-run, casse', () => {
+  it('premier passage avec des PR déjà vertes : aucune alerte (base), puis seulement les nouvelles', async () => {
+    const { alerts, pullRequests, channel, state } = setup();
+    pullRequests.open = { pullRequests: [pr(1), pr(2)], truncated: false };
+    pullRequests.statuses.set(`${REPO}#1`, status(1));
+    pullRequests.statuses.set(`${REPO}#2`, status(2, { ci: 'pending' }));
+    await alerts.tick();
+    await alerts.tick();
+    expect(channel.sent).toEqual([]);
+    expect(JSON.parse(state.values.get(PRS_KEY) ?? '{}')).toEqual({
+      [`${REPO}#1`]: SHA_1,
+      [`${REPO}#2`]: '-',
+    });
+
+    // Une PR vue non verte dans la base, qui le devient : alerte.
+    pullRequests.statuses.set(`${REPO}#2`, status(2));
+    // Une PR ouverte après la base, déjà verte : alerte.
+    pullRequests.open = { pullRequests: [pr(1), pr(2), pr(3)], truncated: false };
+    pullRequests.statuses.set(`${REPO}#3`, status(3));
+    await alerts.tick();
+    expect(texts(channel).map((t) => /#(\d+)/.exec(t)?.[1])).toEqual(['2', '3']);
+  });
+
+  it('PR non lues au premier passage (au-delà du plafond) : base prise à leur première lecture', async () => {
+    const { alerts, pullRequests, channel } = setup();
+    const count = MAX_PRS_PER_TICK + 3;
+    pullRequests.open = {
+      pullRequests: Array.from({ length: count }, (_, i) => pr(i + 1)),
+      truncated: false,
+    };
+    for (let n = 1; n <= count; n++) pullRequests.statuses.set(`${REPO}#${String(n)}`, status(n));
+    await alerts.tick();
+    await alerts.tick();
+    await alerts.tick();
+    expect(channel.sent).toEqual([]);
+  });
+
+  it('dépôt de PR dont la casse diffère de ALERTS_REPOS : surveillé, une seule alerte', async () => {
+    const config = { channelId: CHANNEL_ID, repos: ['Octo-User/Projet'] };
+    const { alerts, pullRequests, channel } = setup({ config });
+    await alerts.tick();
+    pullRequests.open = { pullRequests: [pr(7, { repo: REPO })], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    await alerts.tick();
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(1);
+    expect(channel.sent[0]?.text).toContain('`octo-user/projet` #7');
+  });
+
+  it('Re-run en échec : nouvelle alerte pour la nouvelle tentative, une seule', async () => {
+    const { alerts, github, channel } = setup();
+    await alerts.tick();
+    github.runs.set(REPO, [{ ...run(11, 'failure'), run_attempt: 1 }]);
+    await alerts.tick();
+    github.runs.set(REPO, [{ ...run(11, 'failure'), run_attempt: 2 }]);
+    await alerts.tick();
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(2);
+    expect(channel.sent[1]?.text).toContain('/actions/runs/11>');
+  });
+
+  it.each([undefined, '2', 1.5, -1, Number.MAX_SAFE_INTEGER + 1])(
+    'run_attempt invalide (%s) : l’id seul sert de clé',
+    async (attempt) => {
+      const { alerts, github, channel } = setup();
+      await alerts.tick();
+      github.runs.set(REPO, [run(11, 'failure')]);
+      await alerts.tick();
+      github.runs.set(REPO, [{ ...run(11, 'failure'), run_attempt: attempt }]);
+      await alerts.tick();
+      expect(channel.sent).toHaveLength(1);
+    },
+  );
+});
+
+describe('CiPrAlerts : état conservé', () => {
+  it('liste des PR tronquée : l’état est gardé, et la PR revue ne donne pas de second message', async () => {
+    const { alerts, pullRequests, channel, state } = setup();
+    await alerts.tick();
+    pullRequests.open = { pullRequests: [pr(7)], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(1);
+
+    // La PR n'apparaît pas dans une liste tronquée : son état reste.
+    pullRequests.open = { pullRequests: [pr(8, { repo: 'octo-user/autre' })], truncated: true };
+    await alerts.tick();
+    expect(JSON.parse(state.values.get(PRS_KEY) ?? '{}')).toEqual({ [`${REPO}#7`]: SHA_1 });
+
+    pullRequests.open = { pullRequests: [pr(7)], truncated: false };
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(1);
+  });
+
+  it('une clé __proto__ dans state.json reste une donnée', async () => {
+    const stored = `{"__proto__":["1"],"${REPO}":["10"]}`;
+    const state = new InMemoryStateStore({ [RUNS_KEY]: stored });
+    const { alerts, github, channel } = setup({ state });
+    github.runs.set(REPO, [run(11, 'failure'), run(10, 'failure')]);
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(1);
+
+    const written = JSON.parse(state.values.get(RUNS_KEY) ?? '{}') as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(written, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(written, '__proto__')?.value).toEqual(['1']);
+    expect(written[REPO]).toEqual(['11', '10']);
+  });
+});
+
+describe('CiPrAlerts : état non écrit', () => {
+  function failingState() {
+    const state = new InMemoryStateStore();
+    state.set = () =>
+      Promise.reject(Object.assign(new Error('/chemin/factice/state.json'), { code: 'EACCES' }));
+    return state;
+  }
+
+  it('set() qui échoue toujours : une alerte par run et par tête au plus, une seule erreur', async () => {
+    const { alerts, github, pullRequests, channel, logger } = setup({ state: failingState() });
+    await alerts.tick();
+    github.runs.set(REPO, [run(11, 'failure')]);
+    pullRequests.open = { pullRequests: [pr(7)], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    for (let i = 0; i < 5; i++) await alerts.tick();
+
+    expect(channel.sent).toHaveLength(2);
+    expect(logger.byLevel('error').map((e) => [e.message, e.context])).toEqual([
+      ["échec de l'écriture de l'état des alertes", { code: 'EACCES' }],
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain('/chemin/factice');
+  });
+
+  it('set() qui échoue dès le premier passage : un nouvel échec de CI donne bien une alerte', async () => {
+    const { alerts, github, channel } = setup({ state: failingState() });
+    github.runs.set(REPO, [run(10, 'failure')]);
+    await alerts.tick();
+    expect(channel.sent).toEqual([]);
+    github.runs.set(REPO, [run(11, 'failure'), run(10, 'failure')]);
+    await alerts.tick();
+    await alerts.tick();
+    expect(texts(channel).map((t) => /runs\/(\d+)>/.exec(t)?.[1])).toEqual(['11']);
+  });
+
+  it('écriture rétablie : l’erreur suivante est de nouveau journalisée', async () => {
+    const state = new InMemoryStateStore();
+    const realSet = state.set.bind(state);
+    let fail = true;
+    state.set = (k, v) =>
+      fail ? Promise.reject(Object.assign(new Error('x'), { code: 'ENOSPC' })) : realSet(k, v);
+    const { alerts, github, logger } = setup({ state });
+    await alerts.tick();
+    fail = false;
+    github.runs.set(REPO, [run(11, 'failure')]);
+    await alerts.tick();
+    fail = true;
+    github.runs.set(REPO, [run(12, 'failure'), run(11, 'failure')]);
+    await alerts.tick();
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([
+      { code: 'ENOSPC' },
+      { code: 'ENOSPC' },
+    ]);
   });
 });
 

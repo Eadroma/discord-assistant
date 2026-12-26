@@ -1,7 +1,7 @@
 import { ConfigError } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
-import { formatCiFailure, formatPrReady } from '../format/alerts.js';
+import { formatCiFailure, formatPrGreen } from '../format/alerts.js';
 import type { ChannelMessenger } from '../services/ChannelMessenger.js';
 import { GitHubError, type GitHubHttp } from '../services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestClient } from '../services/PullRequestClient.js';
@@ -49,9 +49,16 @@ const SHA = /^[0-9a-f]{40}$/;
 const SNOWFLAKE = /^\d{17,20}$/;
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
+/** Valeur d'une PR dont la base n'est pas encore prise (premier passage). */
+const PENDING_BASE = '';
+/** Valeur d'une PR vue sans CI verte ou avec changements demandés, sans alerte envoyée. */
+const NOT_GREEN = '-';
+
 /** Run de CI terminé en échec sur `main`, lu et validé. */
 interface FailedRun {
   readonly id: number;
+  /** `run_attempt` s'il est un entier sûr ≥ 1 (Re-run), sinon `undefined`. */
+  readonly attempt: number | undefined;
   readonly sha: string;
   readonly message: string;
   readonly workflow: string;
@@ -60,10 +67,20 @@ interface FailedRun {
 /**
  * Alertes dans un salon dédié, interrogées chaque minute (pas de webhook) :
  * - CI en échec sur `main` d'un dépôt de `ALERTS_REPOS` : un message par run, jamais deux ;
- * - PR prête (CI verte et aucun changement demandé) : un message par tête ; un nouveau seulement
- *   si la tête change puis redevient prête.
- * Les alertes envoyées sont mémorisées dans `StateStore`. Les journaux ne contiennent que des
- * compteurs et des codes : ni dépôt (il peut être privé), ni titre, ni commit.
+ * - PR dont la CI est verte et sans changement demandé sur GitHub : un message par tête ; un
+ *   nouveau seulement si la tête change puis remplit de nouveau ces deux conditions.
+ *
+ * Premier passage (aucun état, ou `state.json` perdu) : les runs en échec et les PR qui
+ * remplissent déjà ces conditions servent de base, sans alerte. Seuls les échecs et les PR qui
+ * les remplissent ensuite sont signalés.
+ *
+ * Mémoire : l'état est chargé une fois depuis `StateStore`, puis tenu en mémoire ; chaque passage
+ * l'écrit si besoin. Si l'écriture échoue (droits, disque plein), la mémoire suffit pour ne jamais
+ * renvoyer une alerte tant que le processus tourne ; l'échec est journalisé une fois par code.
+ * Après un redémarrage, seul l'état écrit compte.
+ *
+ * Les journaux ne contiennent que des compteurs et des codes : ni dépôt (il peut être privé), ni
+ * titre, ni commit.
  */
 export class CiPrAlerts implements Module {
   public readonly name = 'ci-pr-alerts';
@@ -80,6 +97,14 @@ export class CiPrAlerts implements Module {
   private cursor = 0;
   /** Code de la dernière erreur d'envoi journalisée : une erreur répétée n'est écrite qu'une fois. */
   private lastSendError: string | undefined;
+  /** Même chose pour l'écriture de l'état. */
+  private lastWriteError: string | undefined;
+  /** Runs déjà signalés (ou pris dans la base), par dépôt ; `undefined` avant le premier chargement. */
+  private runsMemory: Map<string, string[]> | undefined;
+  /** Tête signalée (ou prise dans la base) par PR ; `undefined` avant le premier chargement. */
+  private prsMemory: Map<string, string> | undefined;
+  /** Vrai tant que la base des PR reste à prendre (aucun état des PR au chargement). */
+  private prsFresh = false;
 
   public constructor(deps: CiPrAlertsDeps) {
     this.pullRequests = deps.pullRequests;
@@ -132,8 +157,8 @@ export class CiPrAlerts implements Module {
   }
 
   private async checkRuns(): Promise<void> {
-    const seen = await this.readJson(RUNS_KEY);
-    let changed = false;
+    const memory = await this.loadRuns();
+    const before = JSON.stringify(Object.fromEntries(memory));
     for (const repo of this.repos) {
       let runs: FailedRun[];
       try {
@@ -142,16 +167,15 @@ export class CiPrAlerts implements Module {
         this.logger.warn('runs de CI indisponibles', { code: errorCode(error) ?? 'erreur' });
         continue;
       }
-      const known = numbers(seen[repo]);
+      const known = memory.get(repo);
       if (known === undefined) {
         // Premier passage pour ce dépôt : les échecs déjà présents servent de base, sans alerte.
-        seen[repo] = runs.map((run) => run.id).slice(0, MAX_SEEN_RUNS);
-        changed = true;
+        memory.set(repo, runs.map(runKey).slice(0, MAX_SEEN_RUNS));
         continue;
       }
       // Du plus ancien au plus récent.
       for (const run of [...runs].reverse()) {
-        if (known.includes(run.id)) continue;
+        if (known.includes(runKey(run))) continue;
         const sent = await this.send(
           formatCiFailure({
             repo,
@@ -162,13 +186,13 @@ export class CiPrAlerts implements Module {
           }),
         );
         if (!sent) break;
-        known.unshift(run.id);
-        seen[repo] = known.slice(0, MAX_SEEN_RUNS);
-        changed = true;
+        known.unshift(runKey(run));
+        known.splice(MAX_SEEN_RUNS);
         this.logger.info('alerte CI envoyée');
       }
     }
-    if (changed) await this.writeJson(RUNS_KEY, seen);
+    const after = JSON.stringify(Object.fromEntries(memory));
+    if (after !== before) await this.write(RUNS_KEY, after);
   }
 
   /** Derniers runs terminés en échec sur `main`, du plus récent au plus ancien. */
@@ -202,32 +226,50 @@ export class CiPrAlerts implements Module {
       return;
     }
 
-    const alerted = await this.readJson(PRS_KEY);
-    const next: Record<string, unknown> = {};
+    const memory = await this.loadPrs();
+    const before = JSON.stringify(Object.fromEntries(memory));
+    if (this.prsFresh) {
+      // Premier passage : les PR ouvertes attendent leur base (prise sans alerte à leur lecture).
+      for (const pr of open) memory.set(key(pr), PENDING_BASE);
+      this.prsFresh = false;
+    }
     // Les PR qui ne sont plus ouvertes sont oubliées, sauf si la liste est incomplète.
-    for (const pr of open) if (key(pr) in alerted) next[key(pr)] = alerted[key(pr)];
-    if (truncated) Object.assign(next, alerted);
+    if (!truncated) {
+      const openKeys = new Set(open.map(key));
+      for (const k of [...memory.keys()]) if (!openKeys.has(k)) memory.delete(k);
+    }
 
     for (const pr of this.batch(open)) {
-      let ready: boolean;
+      let green: boolean;
       let headSha: string;
       try {
         const status = await this.pullRequests.getPullRequestStatus(pr.repo, pr.number);
-        ready = status.ci === 'success' && !status.changesRequested;
+        green = status.ci === 'success' && !status.changesRequested;
         headSha = status.headSha;
       } catch (error) {
         this.logger.warn('statut de PR indisponible', { code: errorCode(error) ?? 'erreur' });
         continue;
       }
-      if (!ready || next[key(pr)] === headSha) continue;
+      const previous = memory.get(key(pr));
+      if (!green) {
+        if (previous === PENDING_BASE) memory.set(key(pr), NOT_GREEN);
+        continue;
+      }
+      if (previous === PENDING_BASE) {
+        // Conditions déjà remplies au premier passage : base, sans alerte.
+        memory.set(key(pr), headSha);
+        continue;
+      }
+      if (previous === headSha) continue;
       const sent = await this.send(
-        formatPrReady({ repo: pr.repo, number: pr.number, title: pr.title }),
+        formatPrGreen({ repo: pr.repo, number: pr.number, title: pr.title }),
       );
       if (!sent) continue;
-      next[key(pr)] = headSha;
-      this.logger.info('alerte PR prête envoyée');
+      memory.set(key(pr), headSha);
+      this.logger.info('alerte PR envoyée (CI verte, aucun changement demandé)');
     }
-    if (JSON.stringify(next) !== JSON.stringify(alerted)) await this.writeJson(PRS_KEY, next);
+    const after = JSON.stringify(Object.fromEntries(memory));
+    if (after !== before) await this.write(PRS_KEY, after);
   }
 
   /** Au plus {@link MAX_PRS_PER_TICK} PR, à tour de rôle d'un passage à l'autre. */
@@ -254,28 +296,58 @@ export class CiPrAlerts implements Module {
     }
   }
 
-  private async readJson(stateKey: string): Promise<Record<string, unknown>> {
+  /** Runs mémorisés : lus une seule fois depuis `StateStore`, puis tenus en mémoire. */
+  private async loadRuns(): Promise<Map<string, string[]>> {
+    if (this.runsMemory === undefined) {
+      const stored = await this.readJson(RUNS_KEY);
+      this.runsMemory = new Map();
+      for (const [repo, value] of Object.entries(stored ?? {})) {
+        const keys = runKeys(value);
+        if (keys !== undefined) this.runsMemory.set(repo, keys);
+      }
+    }
+    return this.runsMemory;
+  }
+
+  /** PR mémorisées : lues une seule fois ; sans état des PR, la base reste à prendre. */
+  private async loadPrs(): Promise<Map<string, string>> {
+    if (this.prsMemory === undefined) {
+      const stored = await this.readJson(PRS_KEY);
+      this.prsFresh = stored === undefined;
+      this.prsMemory = new Map();
+      for (const [k, value] of Object.entries(stored ?? {})) {
+        if (typeof value === 'string') this.prsMemory.set(k, value);
+      }
+    }
+    return this.prsMemory;
+  }
+
+  /** Objet JSON stocké sous `stateKey`, ou `undefined` s'il est absent ou illisible. */
+  private async readJson(stateKey: string): Promise<Record<string, unknown> | undefined> {
     try {
       const raw = await this.state.get(stateKey);
-      const parsed: unknown = raw === undefined ? {} : JSON.parse(raw);
+      if (raw === undefined) return undefined;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed)) throw new TypeError('forme');
       // Sans prototype : une clé `__proto__` reste une donnée.
-      return Object.assign(
-        Object.create(null) as Record<string, unknown>,
-        isRecord(parsed) ? parsed : {},
-      );
+      return Object.assign(Object.create(null) as Record<string, unknown>, parsed);
     } catch {
       this.logger.warn('état des alertes illisible, repart de zéro');
-      return Object.create(null) as Record<string, unknown>;
+      return undefined;
     }
   }
 
-  private async writeJson(stateKey: string, value: Record<string, unknown>): Promise<void> {
+  /** Écrit l'état ; un échec est journalisé une fois par code, la mémoire reste la référence. */
+  private async write(stateKey: string, json: string): Promise<void> {
     try {
-      await this.state.set(stateKey, JSON.stringify(value));
+      await this.state.set(stateKey, json);
+      this.lastWriteError = undefined;
     } catch (error) {
-      this.logger.error("échec de l'écriture de l'état des alertes", {
-        code: errorCode(error) ?? 'erreur',
-      });
+      const code = errorCode(error) ?? 'erreur';
+      if (code !== this.lastWriteError) {
+        this.logger.error("échec de l'écriture de l'état des alertes", { code });
+        this.lastWriteError = code;
+      }
     }
   }
 }
@@ -294,12 +366,29 @@ function parseRun(raw: unknown): FailedRun | undefined {
   if (typeof sha !== 'string' || !SHA.test(sha)) return undefined;
   const commit = isRecord(raw.head_commit) ? raw.head_commit : {};
   const message = typeof commit.message === 'string' ? commit.message : '';
-  return { id, sha, message, workflow: typeof name === 'string' ? name : '' };
+  const { run_attempt: rawAttempt } = raw;
+  const attempt =
+    typeof rawAttempt === 'number' && Number.isSafeInteger(rawAttempt) && rawAttempt >= 1
+      ? rawAttempt
+      : undefined;
+  return { id, sha, attempt, message, workflow: typeof name === 'string' ? name : '' };
 }
 
-function numbers(value: unknown): number[] | undefined {
+/**
+ * Clé d'un run : son id, suivi de `:<tentative>` pour un Re-run (tentative ≥ 2). Un nouvel échec
+ * du même run relancé donne donc une nouvelle alerte ; la première tentative garde l'id seul.
+ */
+function runKey(run: FailedRun): string {
+  return run.attempt !== undefined && run.attempt > 1
+    ? `${String(run.id)}:${String(run.attempt)}`
+    : String(run.id);
+}
+
+function runKeys(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  return (value as unknown[]).filter((n): n is number => typeof n === 'number');
+  return (value as unknown[]).flatMap((k) =>
+    typeof k === 'string' ? [k] : typeof k === 'number' ? [String(k)] : [],
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

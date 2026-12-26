@@ -17,7 +17,7 @@ export interface CiFailureAlert {
   readonly workflow: string;
 }
 
-export interface PrReadyAlert {
+export interface PrGreenAlert {
   readonly repo: string;
   readonly number: number;
   /** Titre de la PR (écrit par son auteur). */
@@ -25,11 +25,12 @@ export interface PrReadyAlert {
 }
 
 /**
- * Alerte « CI en échec sur main » : dépôt, workflow, commit (7 caractères et première ligne) et
+ * Alerte « CI en échec sur main » : dépôt, workflow, commit (7 caractères et première ligne non vide) et
  * lien du run. Le lien est construit à partir du dépôt et de l'id validés, jamais lu de l'API.
  */
 export function formatCiFailure(alert: CiFailureAlert): string {
-  const firstLine = alert.message.split(/\r?\n/, 1)[0] ?? '';
+  // Première ligne non vide : un message peut commencer par une ligne blanche.
+  const firstLine = alert.message.split(/\r?\n/).find((line) => line.trim() !== '') ?? '';
   return [
     `**CI en échec sur \`main\`** · \`${alert.repo}\``,
     `Workflow : ${safeLine(alert.workflow)}`,
@@ -38,10 +39,13 @@ export function formatCiFailure(alert: CiFailureAlert): string {
   ].join('\n');
 }
 
-/** Alerte « PR prête » : CI verte et aucun changement demandé. */
-export function formatPrReady(alert: PrReadyAlert): string {
+/** Libellé de l'alerte de PR, décidé par le Product Owner : il décrit les deux conditions vérifiées. */
+export const PR_GREEN_LABEL = 'CI verte · aucun changement demandé sur GitHub';
+
+/** Alerte de PR : CI verte et aucun changement demandé sur GitHub. */
+export function formatPrGreen(alert: PrGreenAlert): string {
   return [
-    `**PR prête** · \`${alert.repo}\` #${String(alert.number)}`,
+    `**${PR_GREEN_LABEL}** · \`${alert.repo}\` #${String(alert.number)}`,
     safeLine(alert.title),
     `<https://github.com/${alert.repo}/pull/${String(alert.number)}>`,
   ].join('\n');
