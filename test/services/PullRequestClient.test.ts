@@ -333,6 +333,7 @@ describe('listPullRequestsClosedBetween', () => {
         );
       }
       if (url.pathname === `/repos/${REPO}/pulls/2/reviews`) return json([]);
+      if (url.pathname === `/repos/${REPO}/pulls/2/commits`) return json([]);
       return undefined;
     });
 
@@ -349,10 +350,13 @@ describe('listPullRequestsClosedBetween', () => {
         title: 'PR 1',
         url: `https://github.com/${REPO}/pull/1`,
         merged: true,
+        createdAt: new Date('2026-01-01T10:00:00Z'),
         closedAt: new Date('2026-01-01T15:00:00Z'),
         body: 'Généré par un agent <!-- agent -->',
         // Le commentaire de 12:00 ne compte pas : première relecture à 14:00, un seul commit après.
         commitsAfterFirstReview: 1,
+        // Ouverte à 10:00 : les trois commits sont postérieurs.
+        commitsAfterOpen: 3,
       },
       expect.objectContaining({ number: 2, merged: false, body: '', commitsAfterFirstReview: 0 }),
     ]);
@@ -434,6 +438,26 @@ describe('listPullRequestsClosedBetween', () => {
     expect(maxInFlight).toBeLessThanOrEqual(MAX_DETAILED);
   });
 
+  it('compte les commits poussés après l’ouverture, même sans relecture sur GitHub', async () => {
+    const { prs } = closed(
+      [item(1, { closed_at: '2026-01-01T15:00:00Z', created_at: '2026-01-01T10:00:00Z' })],
+      (url) => {
+        if (url.pathname.endsWith('/reviews')) return json([]);
+        if (url.pathname.endsWith('/commits')) {
+          return json(
+            ['2026-01-01T09:55:00Z', '2026-01-01T10:00:00Z', '2026-01-01T12:00:00Z'].map((d) => ({
+              commit: { committer: { date: d } },
+            })),
+          );
+        }
+        return undefined;
+      },
+    );
+    const [pr] = (await prs.listPullRequestsClosedBetween(FROM, TO)).pullRequests;
+    expect(pr?.commitsAfterFirstReview).toBe(0);
+    expect(pr?.commitsAfterOpen).toBe(1);
+  });
+
   it('lit les commits sur plusieurs pages', async () => {
     const commits = Array.from({ length: 150 }, () => ({
       commit: { committer: { date: '2026-01-01T14:00:00Z' } },
@@ -466,7 +490,10 @@ describe('listPullRequestsClosedBetween', () => {
     );
     const { prs, calls } = closed(
       items,
-      (url) => (url.pathname.endsWith('/reviews') ? json([]) : undefined),
+      (url) =>
+        url.pathname.endsWith('/reviews') || url.pathname.endsWith('/commits')
+          ? json([])
+          : undefined,
       500,
     );
     const result = await prs.listPullRequestsClosedBetween(FROM, TO);
