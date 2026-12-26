@@ -228,6 +228,7 @@ describe('Bot', () => {
       context: { module: 'cassé', error: 'Error' },
     });
     expect(client.calls.at(-1)).toBe('login');
+    expect(bot.disabledModules()).toEqual([{ name: 'cassé', code: 'erreur' }]);
 
     await bot.stop();
     expect(stopped).toBe(false);

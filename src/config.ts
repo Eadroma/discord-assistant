@@ -21,6 +21,15 @@ export interface CalendarConfig {
   readonly cron: string;
 }
 
+/**
+ * Section commencée mais incomplète : son module est désactivé. `missing` ne contient que des noms
+ * de variables, jamais de valeur.
+ */
+export interface IncompleteSection {
+  readonly module: string;
+  readonly missing: readonly string[];
+}
+
 /** Configuration typée. Une section `undefined` = module désactivé. */
 export interface Config {
   readonly discordToken: string;
@@ -30,6 +39,8 @@ export interface Config {
   readonly contact: ContactConfig | undefined;
   readonly github: GitHubConfig | undefined;
   readonly calendar: CalendarConfig | undefined;
+  /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
+  readonly incomplete: readonly IncompleteSection[];
 }
 
 export const DEFAULTS = {
@@ -85,8 +96,9 @@ export function loadConfig(env: Env, logger: Logger): Config {
   };
   /**
    * Valeurs d'une section, ou `undefined` si elle est vide (journalisé en info : module non configuré)
-   * ou incomplète (avertissement avec les variables manquantes).
+   * ou incomplète (avertissement avec les variables manquantes, ajoutée à `incomplete`).
    */
+  const incomplete: IncompleteSection[] = [];
   const section = <K extends string>(
     module: string,
     names: readonly K[],
@@ -102,6 +114,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
         module,
         missing: missing.join(','),
       });
+      incomplete.push({ module, missing });
       return undefined;
     }
     return Object.fromEntries(values) as Record<K, string>;
@@ -138,7 +151,16 @@ export function loadConfig(env: Env, logger: Logger): Config {
     cron: cronExpression('AGENDA_CRON'),
   };
 
-  return { discordToken, ownerUserId, timezone, stateDir, contact, github, calendar };
+  return {
+    discordToken,
+    ownerUserId,
+    timezone,
+    stateDir,
+    contact,
+    github,
+    calendar,
+    incomplete,
+  };
 }
 
 function isValidTimezone(timezone: string): boolean {

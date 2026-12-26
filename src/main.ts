@@ -2,6 +2,7 @@ import { Client, GatewayIntentBits } from 'discord.js';
 import { loadConfig, type Config, type Env } from './config.js';
 import { Bot } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
+import { BotHealth } from './modules/BotHealth.js';
 import { CalendarRecap } from './modules/CalendarRecap.js';
 import { ContactNotifier, type ContactHistory } from './modules/ContactNotifier.js';
 import { GitHubRecap } from './modules/GitHubRecap.js';
@@ -127,6 +128,14 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
   if (github) bot.register(github);
   const calendar = calendarModule(config, messenger, logger);
   if (calendar) bot.register(calendar);
+  bot.register(
+    new BotHealth({
+      messenger,
+      disabledModules: () => bot.disabledModules(),
+      incomplete: config.incomplete,
+      logger: logger.child('health'),
+    }),
+  );
 
   let stopping = false;
   const shutdown = (signal: NodeJS.Signals): void => {

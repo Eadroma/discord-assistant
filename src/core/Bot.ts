@@ -1,5 +1,5 @@
 import type { Message } from 'discord.js';
-import { describeError, type Logger } from './Logger.js';
+import { describeError, errorCode, type Logger } from './Logger.js';
 import type { Module, ModuleEventName } from './Module.js';
 import type { ScheduledJob, Scheduler } from '../services/Scheduler.js';
 
@@ -18,6 +18,15 @@ export interface BotDeps {
   readonly token: string;
 }
 
+/**
+ * Module dont `start()` a échoué : son nom et le code de l'erreur (forme `SAFE_CODE` de
+ * `errorCode`, sinon `erreur`). Jamais l'erreur elle-même : son message peut citer un jeton.
+ */
+export interface DisabledModule {
+  readonly name: string;
+  readonly code: string;
+}
+
 type BotState = 'idle' | 'started' | 'stopped';
 
 /** Cycle de vie du bot : enregistre les modules, leur répartit les événements, planifie leurs tâches. */
@@ -29,6 +38,7 @@ export class Bot {
   private readonly modules: Module[] = [];
   /** Modules dont start() a réussi : seuls eux reçoivent événements et tâches, et sont arrêtés. */
   private readonly active: Module[] = [];
+  private readonly disabled: DisabledModule[] = [];
   private readonly jobs: ScheduledJob[] = [];
   private state: BotState = 'idle';
 
@@ -60,6 +70,7 @@ export class Bot {
           module: module.name,
           error: describeError(error),
         });
+        this.disabled.push({ name: module.name, code: errorCode(error) ?? 'erreur' });
         continue;
       }
       this.scheduleTasks(module);
@@ -78,6 +89,11 @@ export class Bot {
 
     this.logger.info('connexion à Discord', { modules: this.active.length });
     await this.client.login(this.token);
+  }
+
+  /** Modules désactivés par l'échec de leur `start()`, dans l'ordre d'enregistrement (copie). */
+  public disabledModules(): readonly DisabledModule[] {
+    return [...this.disabled];
   }
 
   public async stop(): Promise<void> {
