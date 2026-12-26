@@ -95,4 +95,48 @@ describe('JsonFileStateStore', () => {
     await broken.set(KEY, ID);
     expect(await broken.get(KEY)).toBe(ID);
   });
+
+  it('delete supprime la clé et garde les autres, y compris depuis une autre instance', async () => {
+    const { store: first } = store();
+    await first.set('weekly:2026-12-01', '{}');
+    await first.set(KEY, ID);
+    await first.delete('weekly:2026-12-01');
+    const { store: second } = store();
+    expect(await second.get('weekly:2026-12-01')).toBeUndefined();
+    expect(await second.get(KEY)).toBe(ID);
+  });
+
+  it('delete d’une clé absente : sans effet, fichier non réécrit', async () => {
+    const { store: s } = store();
+    await s.delete('absente');
+    await expect(readdir(root)).resolves.toEqual([]);
+  });
+
+  it('keys ne renvoie que les clés du préfixe, triées', async () => {
+    const { store: s } = store();
+    await s.set('weekly:2026-12-02', '{}');
+    await s.set(KEY, ID);
+    await s.set('weekly:2026-12-01', '{}');
+    await s.set('weeklyx', '{}');
+    expect(await s.keys('weekly:')).toEqual(['weekly:2026-12-01', 'weekly:2026-12-02']);
+    expect(await s.keys('inconnu:')).toEqual([]);
+  });
+
+  it('keys refuse un préfixe vide', async () => {
+    const { store: s } = store();
+    await expect(s.keys('')).rejects.toThrow(RangeError);
+  });
+
+  it('set, delete et keys passent par la même file : keys voit les écritures demandées avant', async () => {
+    const { store: s } = store();
+    const writes = [
+      s.set('weekly:a', '1'),
+      s.set('weekly:b', '2'),
+      s.delete('weekly:a'),
+      s.set('weekly:c', '3'),
+    ];
+    const listed = s.keys('weekly:');
+    await Promise.all(writes);
+    expect(await listed).toEqual(['weekly:b', 'weekly:c']);
+  });
 });

@@ -9,6 +9,7 @@ import {
   MORE_MESSAGES_TEXT,
   type ContactHistory,
 } from '../../src/modules/ContactNotifier.js';
+import { DailyCounters } from '../../src/services/DailyCounters.js';
 import {
   DiscordOwnerMessenger,
   type DmCapableClient,
@@ -31,6 +32,7 @@ interface Fields {
   webhookId?: string | null;
   authorId?: string;
   content?: string;
+  createdAt?: Date;
 }
 
 function contactMessage(fields: Fields = {}): Message {
@@ -44,7 +46,7 @@ function contactMessage(fields: Fields = {}): Message {
     content: fields.content ?? SECRET_CONTENT,
     embeds: [],
     url: 'https://discord.com/channels/400000000000000004/200000000000000002/500000000000000005',
-    createdAt: new Date('2026-12-25T13:05:00Z'),
+    createdAt: fields.createdAt ?? new Date('2026-12-25T13:05:00Z'),
   } as unknown as Message;
 }
 
@@ -749,5 +751,76 @@ describe('ContactNotifier : trou après un échec total', () => {
     ]);
     expect(state.values.get(LAST_CONTACT_MESSAGE_KEY)).toBe(LAST_ID);
     expectNoContentLogged(logger);
+  });
+});
+
+describe('ContactNotifier : compteur du bilan de la semaine', () => {
+  function counted(messenger: OwnerMessenger = new FakeMessenger()) {
+    const state = new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    const logger = new FakeLogger();
+    const notifier = new ContactNotifier({
+      messenger,
+      config: { channelId: CHANNEL_ID, webhookId: WEBHOOK_ID },
+      timezone: 'Europe/Paris',
+      logger,
+      state,
+      history: new FakeHistory(),
+      counters,
+    });
+    return { notifier, counters, state, logger };
+  }
+
+  it('+1 par message transféré, le jour où il a été posté (fuseau TZ)', async () => {
+    const { notifier, counters } = counted();
+    await notifier.relay(contactMessage({ id: '500000000000000005' }));
+    // 23:30 UTC le 25 = 00:30 le 26 à Paris.
+    await notifier.relay(
+      contactMessage({ id: '500000000000000006', createdAt: new Date('2026-12-25T23:30:00Z') }),
+    );
+    expect(await counters.sum(['2026-12-25'], 'contacts')).toEqual({ contacts: 1 });
+    expect(await counters.sum(['2026-12-26'], 'contacts')).toEqual({ contacts: 1 });
+  });
+
+  it('message ignoré ou DM en échec total : rien n’est compté', async () => {
+    const failing: OwnerMessenger = { send: () => Promise.reject(new Error('DM')) };
+    const { notifier, counters } = counted(failing);
+    await notifier.relay(contactMessage());
+    const other = counted();
+    await other.notifier.relay(contactMessage({ webhookId: '300000000000000009' }));
+    expect(await counters.sum(['2026-12-25'], '')).toEqual({});
+    expect(await other.counters.sum(['2026-12-25'], '')).toEqual({});
+  });
+
+  it('le store ne garde qu’un nombre : jamais le contenu du message', async () => {
+    const { notifier, state, logger } = counted();
+    await notifier.relay(contactMessage());
+    expect(state.values.get('weekly:2026-12-25')).toBe(JSON.stringify({ contacts: 1 }));
+    expect(JSON.stringify([...state.values.values()])).not.toContain('example.com');
+    expectNoContentLogged(logger);
+  });
+
+  it('compteur en échec : avertissement avec le code, le message reste transféré', async () => {
+    const messenger = new FakeMessenger();
+    const state = new InMemoryStateStore();
+    const broken = new DailyCounters({
+      get: () => Promise.reject(Object.assign(new Error('disque'), { code: 'EIO' })),
+      set: (key, value) => state.set(key, value),
+      delete: (key) => state.delete(key),
+      keys: (prefix) => state.keys(prefix),
+    });
+    const logger = new FakeLogger();
+    const notifier = new ContactNotifier({
+      messenger,
+      config: { channelId: CHANNEL_ID, webhookId: WEBHOOK_ID },
+      timezone: 'Europe/Paris',
+      logger,
+      state,
+      history: new FakeHistory(),
+      counters: broken,
+    });
+    expect(await notifier.relay(contactMessage())).toBe(true);
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('warn').map((e) => e.context)).toContainEqual({ code: 'EIO' });
   });
 });

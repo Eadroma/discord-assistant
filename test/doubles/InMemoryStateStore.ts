@@ -1,4 +1,4 @@
-import type { StateStore } from '../../src/services/StateStore.js';
+import { checkPrefix, type StateStore } from '../../src/services/StateStore.js';
 
 /** État en mémoire ; `values` est lisible et modifiable par les tests. */
 export class InMemoryStateStore implements StateStore {
@@ -18,5 +18,23 @@ export class InMemoryStateStore implements StateStore {
     this.values.set(key, value);
     this.writes.push([key, value]);
     return Promise.resolve();
+  }
+
+  /** Clés supprimées, dans l'ordre. */
+  public readonly deletes: string[] = [];
+
+  public delete(key: string): Promise<void> {
+    this.values.delete(key);
+    this.deletes.push(key);
+    return Promise.resolve();
+  }
+
+  public keys(prefix: string): Promise<string[]> {
+    try {
+      checkPrefix(prefix);
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+    return Promise.resolve([...this.values.keys()].filter((k) => k.startsWith(prefix)).sort());
   }
 }
