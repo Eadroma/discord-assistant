@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   formatGitHubRecap,
   formatGitHubUnavailable,
+  MAX_OTHERS_LINES,
   NO_GITHUB_ACTIVITY,
 } from '../../src/format/github.js';
 import { escapeMarkdown } from '../../src/format/markdown.js';
 import { splitMessage } from '../../src/format/split.js';
 import type { GitHubEvent } from '../../src/services/GitHubClient.js';
+import type { OthersActivity, OthersIssue } from '../../src/services/RepoActivityClient.js';
 
 const at = new Date('2026-12-25T12:00:00Z');
 
@@ -128,5 +130,98 @@ describe('formatGitHubRecap', () => {
 
   it('DM d’indisponibilité avec le code', () => {
     expect(formatGitHubUnavailable('401')).toBe('Récap GitHub indisponible (401)');
+  });
+});
+
+const NONE: OthersActivity = { issues: [], stars: [], forks: [] };
+
+function othersIssue(fields: Partial<OthersIssue> & { number: number }): OthersIssue {
+  return {
+    kind: 'issue',
+    repo: 'octo/demo',
+    title: 'Un titre',
+    author: 'visiteuse',
+    url: `https://github.com/octo/demo/issues/${String(fields.number)}`,
+    createdAt: at,
+    ...fields,
+  };
+}
+
+describe('formatGitHubRecap : section « Sur tes dépôts »', () => {
+  it('aucune activité des autres : pas de section', () => {
+    expect(formatGitHubRecap([], NONE)).toBe(NO_GITHUB_ACTIVITY);
+    expect(formatGitHubRecap([], undefined)).toBe(NO_GITHUB_ACTIVITY);
+  });
+
+  it('issue, PR, étoile et fork : une ligne chacun, avec auteur, dépôt et lien', () => {
+    const text = formatGitHubRecap([], {
+      issues: [
+        othersIssue({ number: 3 }),
+        othersIssue({
+          number: 4,
+          kind: 'pull_request',
+          author: 'contrib',
+          url: 'https://github.com/octo/demo/pull/4',
+        }),
+      ],
+      stars: [{ repo: 'octo/demo', user: 'etoile', at }],
+      forks: [{ repo: 'octo/demo', user: 'fourchette', at }],
+    });
+    expect(text.split('\n\n')).toEqual([
+      '**Récap GitHub des dernières 24 h**',
+      [
+        '**Sur tes dépôts**',
+        '- Issue de visiteuse sur octo/demo : [\\#3 Un titre](<https://github.com/octo/demo/issues/3>)',
+        '- PR de contrib sur octo/demo : [\\#4 Un titre](<https://github.com/octo/demo/pull/4>)',
+        '- Étoile de etoile sur octo/demo',
+        '- Fork de fourchette sur octo/demo',
+      ].join('\n'),
+    ]);
+  });
+
+  it('vient après les sections de dépôts du propriétaire', () => {
+    const events: GitHubEvent[] = [
+      { kind: 'create', repo: 'octo/a', createdAt: at, refType: 'repository', ref: undefined },
+    ];
+    const text = formatGitHubRecap(events, { ...NONE, stars: [{ repo: 'octo/a', user: 'x', at }] });
+    expect(text.indexOf('**octo/a**')).toBeLessThan(text.indexOf('**Sur tes dépôts**'));
+  });
+
+  it('coupe « :// » dans le titre d’un lien par une espace sans chasse', () => {
+    const text = formatGitHubRecap([], {
+      ...NONE,
+      issues: [othersIssue({ number: 9, title: 'voir https://evil.example/x' })],
+    });
+    expect(text).toContain(
+      '[\\#9 voir https:\u200b//evil.example/x](<https://github.com/octo/demo/issues/9>)',
+    );
+    expect(text.slice(0, text.indexOf('](<'))).not.toContain('://');
+  });
+
+  it('échappe titre et login (`*`, `@everyone`)', () => {
+    const text = formatGitHubRecap([], {
+      ...NONE,
+      issues: [othersIssue({ number: 1, title: '**urgent** @everyone', author: 'a_b' })],
+      stars: [{ repo: 'octo/demo', user: '@everyone', at }],
+    });
+    expect(text).toContain('\\*\\*urgent\\*\\* \\@everyone');
+    expect(text).toContain('Issue de a\\_b');
+    expect(text).toContain('Étoile de \\@everyone');
+    expect(text).not.toMatch(/(^|[^\\])@everyone/);
+    expect(text).not.toMatch(/(^|[^\\])\*\*urgent/);
+  });
+
+  it(`au plus ${String(MAX_OTHERS_LINES)} lignes par catégorie, puis « et N autres »`, () => {
+    const many = Array.from({ length: MAX_OTHERS_LINES + 3 }, (_, i) => ({
+      repo: 'octo/demo',
+      user: `u${String(i)}`,
+      at,
+    }));
+    const text = formatGitHubRecap([], { ...NONE, stars: many, forks: many.slice(0, 11) });
+    const lines = text.split('\n');
+    expect(lines.filter((l) => l.startsWith('- Étoile'))).toHaveLength(MAX_OTHERS_LINES);
+    expect(lines.filter((l) => l.startsWith('- Fork'))).toHaveLength(MAX_OTHERS_LINES);
+    expect(lines).toContain('- et 3 autres');
+    expect(lines).toContain('- et 1 autre');
   });
 });
