@@ -1,14 +1,34 @@
-import type { Message } from 'discord.js';
+import {
+  MessageFlags,
+  type ChatInputCommandInteraction,
+  type Interaction,
+  type InteractionReplyOptions,
+  type Message,
+} from 'discord.js';
+import { ConfigError } from '../config.js';
 import { describeError, errorCode, type Logger } from './Logger.js';
-import type { Module, ModuleEventName } from './Module.js';
+import type { Module, ModuleEventName, SlashCommand, SlashCommandData } from './Module.js';
 import type { ScheduledJob, Scheduler } from '../services/Scheduler.js';
 
 /** Ce que le Bot utilise du client discord.js (que `Client` satisfait) : un double suffit en test. */
 export interface BotClient {
   on(event: 'messageCreate', listener: (message: Message) => void): unknown;
+  on(event: 'interactionCreate', listener: (interaction: Interaction) => void): unknown;
   once(event: 'clientReady', listener: () => void): unknown;
+  /** Application du bot : `null` avant `clientReady`. */
+  readonly application: BotApplication | null;
   login(token: string): Promise<string>;
   destroy(): Promise<void>;
+}
+
+/** Ce que le Bot utilise de `client.application` : l'enregistrement des commandes d'un serveur. */
+export interface BotApplication {
+  readonly commands: {
+    set(
+      commands: readonly ReturnType<SlashCommandData['toJSON']>[],
+      guildId: string,
+    ): Promise<unknown>;
+  };
 }
 
 export interface BotDeps {
@@ -16,6 +36,20 @@ export interface BotDeps {
   readonly scheduler: Scheduler;
   readonly logger: Logger;
   readonly token: string;
+  /** Seul utilisateur autorisé à lancer les commandes slash. Obligatoire si une commande existe. */
+  readonly ownerUserId?: string;
+  /** Serveur où les commandes slash sont enregistrées. Obligatoire si une commande existe. */
+  readonly guildId?: string;
+}
+
+/** Réponse à un utilisateur autre que le propriétaire : le module n'est pas appelé. */
+export const COMMAND_FORBIDDEN = 'Commande réservée';
+/** Réponse générique à une commande en échec ou inconnue : aucun détail interne. */
+export const COMMAND_FAILED = 'La commande a échoué.';
+
+interface CommandRoute {
+  readonly module: Module;
+  readonly command: SlashCommand;
 }
 
 /**
@@ -35,11 +69,15 @@ export class Bot {
   private readonly scheduler: Scheduler;
   private readonly logger: Logger;
   private readonly token: string;
+  private readonly ownerUserId: string | undefined;
+  private readonly guildId: string | undefined;
   private readonly modules: Module[] = [];
   /** Modules dont start() a réussi : seuls eux reçoivent événements et tâches, et sont arrêtés. */
   private readonly active: Module[] = [];
   private readonly disabled: DisabledModule[] = [];
   private readonly jobs: ScheduledJob[] = [];
+  /** Commandes des modules actifs, par nom. */
+  private readonly routes = new Map<string, CommandRoute>();
   private state: BotState = 'idle';
 
   public constructor(deps: BotDeps) {
@@ -47,6 +85,8 @@ export class Bot {
     this.scheduler = deps.scheduler;
     this.logger = deps.logger;
     this.token = deps.token;
+    this.ownerUserId = deps.ownerUserId;
+    this.guildId = deps.guildId;
   }
 
   public register(module: Module): void {
@@ -54,11 +94,31 @@ export class Bot {
     if (this.modules.some((m) => m.name === module.name)) {
       throw new Error(`Module déjà enregistré : ${module.name}`);
     }
+    // Un nom de commande est unique sur tout le bot, y compris dans un même module.
+    const taken = new Set(this.modules.flatMap((m) => (m.commands ?? []).map((c) => c.data.name)));
+    for (const command of module.commands ?? []) {
+      if (taken.has(command.data.name)) {
+        throw new Error(`Commande déjà enregistrée : ${command.data.name}`);
+      }
+      taken.add(command.data.name);
+    }
     this.modules.push(module);
   }
 
   public async start(): Promise<void> {
     if (this.state !== 'idle') throw new Error('Bot déjà démarré');
+    // Avant tout start() de module : rien n'est ouvert si la configuration manque.
+    if (this.modules.some((m) => (m.commands?.length ?? 0) > 0)) {
+      if (this.guildId === undefined) {
+        throw new ConfigError(
+          'DISCORD_GUILD_ID',
+          'DISCORD_GUILD_ID est requis par les commandes slash',
+        );
+      }
+      if (this.ownerUserId === undefined) {
+        throw new ConfigError('OWNER_USER_ID', 'OWNER_USER_ID est requis par les commandes slash');
+      }
+    }
     this.state = 'started';
 
     // Chaque module démarre d'abord : s'il échoue, il est désactivé (ni tâches, ni événements, ni stop()).
@@ -74,6 +134,9 @@ export class Bot {
         continue;
       }
       this.scheduleTasks(module);
+      for (const command of module.commands ?? []) {
+        this.routes.set(command.data.name, { module, command });
+      }
       this.active.push(module);
     }
 
@@ -82,8 +145,18 @@ export class Bot {
         void this.dispatch('messageCreate', (events) => events.messageCreate?.(message));
       });
     }
+    if (this.routes.size > 0) {
+      this.client.on('interactionCreate', (interaction) => {
+        this.handleInteraction(interaction).catch((error: unknown) => {
+          this.logger.error("échec du traitement d'une interaction", {
+            error: describeError(error),
+          });
+        });
+      });
+    }
     this.client.once('clientReady', () => {
       this.logger.info('prêt', { modules: this.active.length });
+      void this.registerCommands();
       void this.dispatch('ready', (events) => events.ready?.());
     });
 
@@ -135,6 +208,77 @@ export class Bot {
         }
       });
       this.jobs.push(job);
+    }
+  }
+
+  /**
+   * Enregistre les commandes des modules actifs sur le serveur `guildId`, en un seul appel (PUT
+   * REST) qui remplace les commandes existantes du serveur. Sans commande active, la liste vide
+   * efface celles d'un démarrage précédent. Un échec est journalisé, le bot continue.
+   */
+  private async registerCommands(): Promise<void> {
+    if (this.guildId === undefined) return;
+    try {
+      const data = [...this.routes.values()].map((route) => route.command.data.toJSON());
+      const application = this.client.application;
+      if (application === null) throw new Error('application indisponible');
+      await application.commands.set(data, this.guildId);
+      this.logger.info('commandes enregistrées', { commands: data.length });
+    } catch (error) {
+      this.logger.error("échec de l'enregistrement des commandes", {
+        error: describeError(error),
+      });
+    }
+  }
+
+  /**
+   * Route une commande slash vers son module. L'auteur est vérifié avant tout appel du module.
+   * Une erreur reçoit une réponse générique et n'est journalisée que par son code.
+   */
+  private async handleInteraction(interaction: Interaction): Promise<void> {
+    if (!interaction.isChatInputCommand()) return;
+    const command = interaction.commandName;
+    if (this.ownerUserId === undefined || interaction.user.id !== this.ownerUserId) {
+      this.logger.warn('commande refusée : auteur non autorisé', { command });
+      await this.replyEphemeral(interaction, COMMAND_FORBIDDEN);
+      return;
+    }
+    const route = this.routes.get(command);
+    if (route === undefined) {
+      this.logger.warn('commande inconnue', { command });
+      await this.replyEphemeral(interaction, COMMAND_FAILED);
+      return;
+    }
+    try {
+      await route.command.execute(interaction);
+    } catch (error) {
+      this.logger.error('échec de la commande', {
+        module: route.module.name,
+        command,
+        code: errorCode(error) ?? 'erreur',
+      });
+      await this.replyEphemeral(interaction, COMMAND_FAILED);
+    }
+  }
+
+  /** Réponse éphémère sans mention ; `followUp` si le module a déjà répondu ou différé. */
+  private async replyEphemeral(
+    interaction: ChatInputCommandInteraction,
+    content: string,
+  ): Promise<void> {
+    const options: InteractionReplyOptions = {
+      content,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    };
+    try {
+      if (interaction.replied || interaction.deferred) await interaction.followUp(options);
+      else await interaction.reply(options);
+    } catch (error) {
+      this.logger.error('échec de la réponse à une commande', {
+        command: interaction.commandName,
+        error: describeError(error),
+      });
     }
   }
 
