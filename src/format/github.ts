@@ -145,7 +145,8 @@ function deletedBranchLines(events: readonly BranchDeletedEvent[]): string[] {
 /** Lien masqué ; les chevrons empêchent l'aperçu (embed) de Discord. */
 function link(number: number, title: string | undefined, url: string): string {
   const text = title === undefined ? `#${String(number)}` : `#${String(number)} ${title}`;
-  return `[${escapeMarkdown(truncate(text))}](<${url}>)`;
+  // `://` coupé par une espace sans chasse : un titre ne crée pas de lien dans le texte du lien.
+  return `[${escapeMarkdown(truncate(text)).replace(/:\/\//g, ':\u200b//')}](<${url}>)`;
 }
 
 function plural(count: number, one: string, other: string): string {

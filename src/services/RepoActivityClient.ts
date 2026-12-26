@@ -102,6 +102,14 @@ export class RepoActivityRestClient implements RepoActivityClient {
       `/search/issues?q=${encodeURIComponent(query)}&per_page=${String(PER_PAGE)}`,
     );
     if (!isRecord(body) || !Array.isArray(body.items)) throw new GitHubError('invalid-response');
+    const total = body.total_count;
+    if (typeof total === 'number' && total > body.items.length) {
+      // Une seule page de recherche par récap : les résultats en trop sont comptés, pas lus.
+      this.logger.warn('recherche GitHub tronquée', {
+        total,
+        read: body.items.length,
+      });
+    }
     return (body.items as unknown[]).flatMap((item) => {
       const issue = this.parseIssue(item, since);
       return issue === undefined ? [] : [issue];
@@ -242,8 +250,11 @@ export function lastPage(link: string | null): number {
     try {
       const url = new URL(match[1]);
       if (url.host !== 'api.github.com') return 1;
-      const page = Number(url.searchParams.get('page'));
-      return Number.isInteger(page) && page >= 1 && page <= 10_000 ? page : 1;
+      // Chiffres seulement : Number() accepterait aussi « 1e3 », « 0x10 » ou «  4 ».
+      const raw = url.searchParams.get('page') ?? '';
+      if (!/^\d{1,5}$/.test(raw)) return 1;
+      const page = Number(raw);
+      return page >= 1 && page <= 10_000 ? page : 1;
     } catch {
       return 1;
     }

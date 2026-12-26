@@ -92,6 +92,43 @@ describe('RepoActivityRestClient', () => {
     for (const call of calls) expect(call.url).not.toContain(TOKEN);
   });
 
+  it('exclut un login en [bot] même sans type Bot', async () => {
+    const { activity } = client({
+      [SEARCH]: Response.json({
+        items: [issue(1, 'renovate[bot]'), issue(2, 'humaine')],
+      }),
+      [repos()]: Response.json([{ name: 'demo', fork: false }]),
+      [stars('demo')]: Response.json([{ starred_at: YESTERDAY, user: account('outil[bot]') }]),
+      [forks('demo')]: Response.json([{ created_at: YESTERDAY, owner: account('copie[bot]') }]),
+    });
+    const result = await activity.listOthersActivitySince(SINCE);
+    expect(result.issues.map((i) => i.author)).toEqual(['humaine']);
+    expect(result.stars).toEqual([]);
+    expect(result.forks).toEqual([]);
+  });
+
+  it('recherche tronquée (total_count > items) : journalise les compteurs seulement', async () => {
+    const { activity, logger } = client({
+      [SEARCH]: Response.json({ total_count: 140, items: [issue(1, 'visiteuse')] }),
+    });
+    await activity.listOthersActivitySince(SINCE);
+    expect(logger.byLevel('warn')).toEqual([
+      expect.objectContaining({
+        message: 'recherche GitHub tronquée',
+        context: { total: 140, read: 1 },
+      }),
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toMatch(/visiteuse|Titre|octo/);
+  });
+
+  it('recherche complète : aucun avertissement', async () => {
+    const { activity, logger } = client({
+      [SEARCH]: Response.json({ total_count: 1, items: [issue(1, 'visiteuse')] }),
+    });
+    await activity.listOthersActivitySince(SINCE);
+    expect(logger.byLevel('warn')).toEqual([]);
+  });
+
   it('reconstruit un lien non sûr, ignore un dépôt invalide', async () => {
     const { activity } = client({
       [SEARCH]: Response.json({
@@ -125,6 +162,27 @@ describe('RepoActivityRestClient', () => {
     expect((starCall?.init.headers as Record<string, string>).Accept).toBe(
       'application/vnd.github.star+json',
     );
+  });
+
+  it('étoiles sur plusieurs pages : si la dernière sort déjà de la fenêtre, aucune autre page n’est lue', async () => {
+    const { activity, calls } = client({
+      [repos()]: Response.json([{ name: 'demo', fork: false }]),
+      [stars('demo')]: Response.json([{ starred_at: BEFORE, user: account('p1') }], {
+        headers: { link: `<${stars('demo', 5)}>; rel="last"` },
+      }),
+      [stars('demo', 5)]: Response.json([
+        { starred_at: BEFORE, user: account('p5-ancien') },
+        { starred_at: YESTERDAY, user: account('p5') },
+      ]),
+    });
+
+    const result = await activity.listOthersActivitySince(SINCE);
+
+    expect(result.stars.map((s) => s.user)).toEqual(['p5']);
+    expect(calls.map((c) => c.url).filter((u) => u.includes('stargazers'))).toEqual([
+      stars('demo'),
+      stars('demo', 5),
+    ]);
   });
 
   it('étoiles sur plusieurs pages : lit la dernière (rel="last") puis remonte tant que dans la fenêtre', async () => {
@@ -235,5 +293,12 @@ describe('RepoActivityRestClient', () => {
     expect(lastPage('<https://evil.example/x?page=4>; rel="last"')).toBe(1);
     expect(lastPage(`<${API}/x?page=-2>; rel="last"`)).toBe(1);
     expect(lastPage(`<${API}/x?page=abc>; rel="last"`)).toBe(1);
+  });
+
+  it('lastPage : chiffres seulement (refuse 1e3, 0x10, +4, 4.0)', () => {
+    for (const page of ['1e3', '0x10', '+4', '4.0', '%204']) {
+      expect(lastPage(`<${API}/x?page=${page}>; rel="last"`)).toBe(1);
+    }
+    expect(lastPage(`<${API}/x?page=12>; rel="last"`)).toBe(12);
   });
 });

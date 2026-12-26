@@ -187,6 +187,17 @@ describe('formatGitHubRecap : section « Sur tes dépôts »', () => {
     expect(text.indexOf('**octo/a**')).toBeLessThan(text.indexOf('**Sur tes dépôts**'));
   });
 
+  it('coupe « :// » dans le titre d’un lien par une espace sans chasse', () => {
+    const text = formatGitHubRecap([], {
+      ...NONE,
+      issues: [othersIssue({ number: 9, title: 'voir https://evil.example/x' })],
+    });
+    expect(text).toContain(
+      '[\\#9 voir https:\u200b//evil.example/x](<https://github.com/octo/demo/issues/9>)',
+    );
+    expect(text.slice(0, text.indexOf('](<'))).not.toContain('://');
+  });
+
   it('échappe titre et login (`*`, `@everyone`)', () => {
     const text = formatGitHubRecap([], {
       ...NONE,
