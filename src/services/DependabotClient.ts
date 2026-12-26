@@ -22,6 +22,8 @@ export interface DependabotScan {
   readonly repos: number;
   /** Dépôts qui ont répondu 403 (droit absent du jeton, ou alertes désactivées) : ignorés. */
   readonly forbidden: number;
+  /** Listes (dépôts ou alertes d'un dépôt) coupées à `MAX_PAGES` pages alors qu'il en restait. */
+  readonly truncated: number;
 }
 
 export interface DependabotClient {
@@ -45,7 +47,7 @@ const SEVERITIES: readonly DependabotSeverity[] = ['critical', 'high', 'medium',
 /** Segment de chemin : refusé s'il vaut `.` ou `..` (il changerait le chemin de l'URL). */
 const SEGMENT = /^(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 /** Lien d'alerte affiché : github.com en https, sans caractère qui sortirait du lien. */
-const ALERT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.\-/]+$/;
+const ALERT_URL = /^https:\/\/github\.com\/(?!.*\.\.)[A-Za-z0-9_.\-/]+$/;
 
 /** Alertes Dependabot, en lecture seule, sur `GitHubHttp` (jeton dans Authorization seulement). */
 export class DependabotRestClient implements DependabotClient {
@@ -56,9 +58,12 @@ export class DependabotRestClient implements DependabotClient {
   }
 
   public async listOpenAlerts(): Promise<DependabotScan> {
-    const repos = (
-      await this.getAll(`/user/repos?affiliation=owner&per_page=${String(PER_PAGE)}`)
-    ).flatMap((item) => {
+    let truncated = 0;
+    const reposList = await this.getAll(
+      `/user/repos?affiliation=owner&per_page=${String(PER_PAGE)}`,
+    );
+    if (reposList.truncated) truncated++;
+    const repos = reposList.items.flatMap((item) => {
       const repo = parseRepo(item);
       return repo === undefined ? [] : [repo];
     });
@@ -68,10 +73,12 @@ export class DependabotRestClient implements DependabotClient {
     for (const repo of repos) {
       let items: unknown[];
       try {
-        items = await this.getAll(
+        const list = await this.getAll(
           `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}` +
             `/dependabot/alerts?state=open&per_page=${String(PER_PAGE)}`,
         );
+        items = list.items;
+        if (list.truncated) truncated++;
       } catch (error) {
         if (error instanceof GitHubError && error.code === '403') {
           forbidden++;
@@ -84,14 +91,15 @@ export class DependabotRestClient implements DependabotClient {
         if (alert !== undefined) alerts.push(alert);
       }
     }
-    return { alerts, repos: repos.length, forbidden };
+    return { alerts, repos: repos.length, forbidden, truncated };
   }
 
   /**
    * Éléments de toutes les pages d'une liste, en suivant `rel="next"` de l'en-tête Link (seul en-tête
    * lu). Le lien suivant doit rester sur le même chemin d'api.github.com, sinon on s'arrête.
+   * `truncated` : il restait une page après la dernière lue (`MAX_PAGES` atteint).
    */
-  private async getAll(path: string): Promise<unknown[]> {
+  private async getAll(path: string): Promise<{ items: unknown[]; truncated: boolean }> {
     const items: unknown[] = [];
     const pathname = new URL(path, 'https://api.github.com').pathname;
     let next: string | undefined = path;
@@ -101,16 +109,19 @@ export class DependabotRestClient implements DependabotClient {
       items.push(...(body as unknown[]));
       next = nextPath(headers.get('link'), pathname);
     }
-    return items;
+    return { items, truncated: next !== undefined };
   }
 }
 
-/** Chemin (et requête) du lien `rel="next"`, s'il pointe vers `pathname` sur api.github.com. */
+/**
+ * Chemin (et requête) du lien dont `rel` contient `next` (`rel="next"`, `rel="prev next"`), s'il
+ * pointe vers `pathname` sur api.github.com. L'ordre des liens dans l'en-tête est indifférent.
+ */
 export function nextPath(link: string | null, pathname: string): string | undefined {
   if (link === null) return undefined;
   for (const part of link.split(',')) {
-    const match = /^\s*<([^>]*)>\s*;\s*rel="next"\s*$/.exec(part);
-    if (match?.[1] === undefined) continue;
+    const match = /^\s*<([^>]*)>\s*;\s*rel="([^"]*)"\s*$/.exec(part);
+    if (match?.[1] === undefined || match[2]?.split(/\s+/).includes('next') !== true) continue;
     let url: URL;
     try {
       url = new URL(match[1]);

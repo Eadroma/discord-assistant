@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DependabotAlerts,
+  LAST_ERROR_KEY,
   PERMISSION_CODE,
   SEEN_ALERTS_KEY,
 } from '../../src/modules/DependabotAlerts.js';
@@ -120,13 +121,51 @@ describe('DependabotAlerts', () => {
     expect(logger.entries.find((e) => e.context?.forbidden === 1)).toBeDefined();
   });
 
-  it('erreur du client à l’exécution : DM court avec le code, rien de mémorisé', async () => {
+  it('erreur du client à l’exécution : DM court avec le code, aucune alerte mémorisée', async () => {
     const { dependabot, messenger, state, logger, module } = setup();
     dependabot.error = new GitHubError('502');
     await module.check();
     expect(messenger.sent).toEqual(['Alertes Dependabot indisponibles (502)']);
-    expect(state.writes).toEqual([]);
+    expect(state.writes).toEqual([[LAST_ERROR_KEY, '502']]);
     expect(logger.byLevel('error')[0]?.context).toEqual({ code: '502' });
+  });
+
+  it('même erreur deux jours de suite : un seul DM ; un autre code : un nouveau DM', async () => {
+    const { dependabot, messenger, logger, module } = setup();
+    dependabot.error = new GitHubError('502');
+    await module.check();
+    await module.check();
+    expect(messenger.sent).toEqual(['Alertes Dependabot indisponibles (502)']);
+    expect(logger.byLevel('error')).toHaveLength(2);
+
+    dependabot.error = new GitHubError('401');
+    await module.check();
+    expect(messenger.sent).toEqual([
+      'Alertes Dependabot indisponibles (502)',
+      'Alertes Dependabot indisponibles (401)',
+    ]);
+  });
+
+  it('après un passage réussi, la même erreur est de nouveau signalée', async () => {
+    const { dependabot, messenger, state, module } = setup();
+    dependabot.error = new GitHubError('502');
+    await module.check();
+    dependabot.error = undefined;
+    await module.check();
+    expect(state.values.get(LAST_ERROR_KEY)).toBe('');
+    dependabot.error = new GitHubError('502');
+    await module.check();
+    expect(messenger.sent).toEqual([
+      'Alertes Dependabot indisponibles (502)',
+      'Alertes Dependabot indisponibles (502)',
+    ]);
+  });
+
+  it('journalise le nombre de listes coupées à la limite de pages', async () => {
+    const { dependabot, logger, module } = setup();
+    dependabot.truncated = 2;
+    await module.check();
+    expect(logger.byLevel('warn')[0]?.context).toEqual({ truncated: 2 });
   });
 
   it("n'écrit pas l'état si le DM échoue (retenté le lendemain)", async () => {
@@ -168,6 +207,13 @@ describe('DependabotAlerts', () => {
       dependabot.error = new GitHubError('timeout');
       await module.start();
       expect(logger.byLevel('warn')[0]?.context).toEqual({ code: 'timeout' });
+    });
+
+    it('429 (limite de débit) : passager, démarre et avertit avec le code', async () => {
+      const { dependabot, logger, module } = setup();
+      dependabot.error = new GitHubError('429');
+      await expect(module.start()).resolves.toBeUndefined();
+      expect(logger.byLevel('warn')[0]?.context).toEqual({ code: '429' });
     });
 
     it('autre erreur (401) : propagée, le Bot désactive le module', async () => {

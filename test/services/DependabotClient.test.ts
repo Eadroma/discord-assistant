@@ -53,6 +53,7 @@ describe('DependabotRestClient', () => {
     expect(scan).toEqual({
       repos: 2,
       forbidden: 0,
+      truncated: 0,
       alerts: [
         {
           repo: 'octo/a',
@@ -129,18 +130,29 @@ describe('DependabotRestClient', () => {
     expect(scan.alerts.map((a) => a.number)).toEqual([1, 2]);
   });
 
-  it(`s'arrête à ${String(MAX_PAGES)} pages même si Link continue`, async () => {
-    let calls = 0;
-    const fetch: FetchLike = () => {
-      calls++;
+  it(`s'arrête à ${String(MAX_PAGES)} pages même si Link continue, et compte la liste coupée`, async () => {
+    const urls: string[] = [];
+    const fetch: FetchLike = (url) => {
+      urls.push(url);
+      const page = urls.length + 1;
       return Promise.resolve(
-        Response.json([], {
-          headers: { link: `<${REPOS}&page=${String(calls + 1)}>; rel="next"` },
+        Response.json([repo('octo', `r${String(urls.length)}`)], {
+          headers: { link: `<${REPOS}&page=${String(page)}>; rel="next"` },
         }),
       );
     };
-    await new DependabotRestClient({ token: TOKEN, fetch }).listOpenAlerts();
-    expect(calls).toBe(MAX_PAGES);
+    const scan = await new DependabotRestClient({ token: TOKEN, fetch }).listOpenAlerts();
+    const repoCalls = urls.filter((u) => u.includes('/user/repos'));
+    expect(repoCalls).toHaveLength(MAX_PAGES);
+    expect(repoCalls.at(-1)).toBe(`${REPOS}&page=${String(MAX_PAGES)}`);
+    // La liste des dépôts, puis chacune des 10 listes d'alertes (qui renvoient aussi rel="next").
+    expect(scan.repos).toBe(MAX_PAGES);
+    expect(scan.truncated).toBeGreaterThanOrEqual(1);
+  });
+
+  it("truncated vaut 0 quand la dernière page n'a pas de suite", async () => {
+    const { dependabot } = client({ [REPOS]: Response.json([]) });
+    expect((await dependabot.listOpenAlerts()).truncated).toBe(0);
   });
 
   it('encode les segments et refuse . et .. comme propriétaire ou nom', async () => {
@@ -171,12 +183,27 @@ describe('DependabotRestClient', () => {
     expect(nextPath(`<${API}/user/repos?page=2>; rel="next"`, path)).toBe('/user/repos?page=2');
   });
 
+  it('nextPath : rel="next" placé après rel="last", et rel="prev next"', () => {
+    const path = '/user/repos';
+    expect(
+      nextPath(
+        `<${API}/user/repos?page=9>; rel="last", <${API}/user/repos?page=3>; rel="next"`,
+        path,
+      ),
+    ).toBe('/user/repos?page=3');
+    expect(nextPath(`<${API}/user/repos?page=4>; rel="prev next"`, path)).toBe(
+      '/user/repos?page=4',
+    );
+    expect(nextPath(`<${API}/user/repos?page=4>; rel="prev nextish"`, path)).toBeUndefined();
+  });
+
   it('garde un lien GitHub sûr, sinon le reconstruit ; gravité inconnue ; alerte invalide ignorée', async () => {
     const { dependabot } = client({
       [REPOS]: Response.json([repo('octo', 'a')]),
       [alertsUrl('octo/a')]: Response.json([
         alert(1, { html_url: 'https://evil.example/x' }),
         alert(2, { html_url: 'https://github.com/octo/a/security/dependabot/2>[x](y)' }),
+        alert(7, { html_url: 'https://github.com/octo/a/../../evil/7' }),
         alert(3, {
           security_advisory: { summary: 'S' },
           security_vulnerability: { severity: 'low' },
@@ -193,10 +220,11 @@ describe('DependabotRestClient', () => {
     expect(alerts.map((a) => [a.number, a.severity, a.url])).toEqual([
       [1, 'high', 'https://github.com/octo/a/security/dependabot/1'],
       [2, 'high', 'https://github.com/octo/a/security/dependabot/2'],
+      [7, 'high', 'https://github.com/octo/a/security/dependabot/7'],
       [3, 'low', 'https://github.com/octo/a/security/dependabot/3'],
       [4, 'unknown', 'https://github.com/octo/a/security/dependabot/4'],
     ]);
-    expect(alerts[3]?.summary).toBeUndefined();
+    expect(alerts.find((a) => a.number === 4)?.summary).toBeUndefined();
   });
 
   it('rejette une réponse qui n’est pas une liste', async () => {

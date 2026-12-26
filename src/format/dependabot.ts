@@ -51,11 +51,12 @@ export function formatDependabotAlerts(alerts: readonly DependabotAlert[]): stri
   return [`**Nouvelles alertes Dependabot (${String(alerts.length)})**`, ...lines].join('\n');
 }
 
-/** Une ligne, tronquée, échappée. */
+/** Une ligne, tronquée, échappée, sans lien cliquable. */
 function text(value: string): string {
   const line = value.replace(/\s+/g, ' ').trim();
   // Par graphème : un emoji ou un caractère composé n'est jamais coupé.
   const parts = Array.from(graphemes.segment(line), (g) => g.segment);
   const short = parts.length > MAX_TEXT ? `${parts.slice(0, MAX_TEXT - 1).join('')}…` : line;
-  return escapeMarkdown(short);
+  // `://` coupé par une espace sans chasse : Discord ne crée aucun lien à partir d'un résumé.
+  return escapeMarkdown(short).replace(/:\/\//g, ':\u200b//');
 }

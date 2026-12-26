@@ -9,6 +9,7 @@ export class FakeDependabotClient implements DependabotClient {
   public alerts: DependabotAlert[] = [];
   public repos = 3;
   public forbidden = 0;
+  public truncated = 0;
   public error: Error | undefined;
   public calls = 0;
 
@@ -19,6 +20,7 @@ export class FakeDependabotClient implements DependabotClient {
       alerts: [...this.alerts],
       repos: this.repos,
       forbidden: this.forbidden,
+      truncated: this.truncated,
     });
   }
 }

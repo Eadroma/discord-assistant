@@ -44,8 +44,19 @@ describe('format/dependabot', () => {
     expect(text).toContain('octo/\\_\\_x\\_\\_');
     expect(text).toContain('\\@everyone\\`pkg\\`');
     expect(text).toContain(
-      '\\*\\*gras\\*\\* \\[lien\\]\\(https://evil.example\\) \\# titre \\<\\@123\\>',
+      '\\*\\*gras\\*\\* \\[lien\\]\\(https:\u200b//evil.example\\) \\# titre \\<\\@123\\>',
     );
+  });
+
+  it('coupe « :// » dans le texte par une espace sans chasse : aucun lien cliquable', () => {
+    const text = formatDependabotAlerts([
+      fakeAlert({ number: 1, summary: 'voir https://evil.example/x', package: 'a://b' }),
+    ]);
+    const firstLine = text.split('\n')[1] ?? '';
+    const beforeUrl = firstLine.slice(0, firstLine.lastIndexOf(' <'));
+    expect(beforeUrl).not.toContain('://');
+    expect(beforeUrl).toContain('https:\u200b//evil.example/x');
+    expect(beforeUrl).toContain('a:\u200b//b');
   });
 
   it('tronque un résumé trop long', () => {

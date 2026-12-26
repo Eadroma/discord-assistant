@@ -9,6 +9,9 @@ import type { StateStore } from '../services/StateStore.js';
 /** Clé de `state.json` : tableau JSON des alertes déjà signalées (`propriétaire/nom#numéro`). */
 export const SEEN_ALERTS_KEY = 'dependabotSeenAlerts';
 
+/** Clé de `state.json` : code du dernier DM d'indisponibilité (`''` après un passage réussi). */
+export const LAST_ERROR_KEY = 'dependabotLastError';
+
 /** Code levé par `start()` quand aucun dépôt ne laisse lire ses alertes (droit absent du jeton). */
 export const PERMISSION_CODE = 'permission-dependabot';
 
@@ -21,7 +24,7 @@ export interface DependabotAlertsDeps {
 }
 
 /** Erreurs passagères au démarrage : le module reste actif, la tâche réessaiera. */
-const TRANSIENT = /^(?:timeout|network|5\d\d)$/;
+const TRANSIENT = /^(?:timeout|network|429|5\d\d)$/;
 
 /**
  * Chaque jour (`DEPENDABOT_CRON`), un DM des alertes Dependabot ouvertes jamais signalées, de la
@@ -63,7 +66,10 @@ export class DependabotAlerts implements Module {
     if (forbidden > 0) this.logger.info('dépôts sans alertes Dependabot ignorés', { forbidden });
   }
 
-  /** Envoie les nouvelles alertes puis les mémorise. Une erreur de lecture donne un DM court. */
+  /**
+   * Envoie les nouvelles alertes puis les mémorise. Une erreur de lecture donne un DM court, une
+   * seule fois tant que le code reste le même.
+   */
   public async check(): Promise<void> {
     let alerts: readonly DependabotAlert[];
     try {
@@ -72,12 +78,23 @@ export class DependabotAlerts implements Module {
       if (scan.forbidden > 0) {
         this.logger.info('dépôts sans alertes Dependabot ignorés', { forbidden: scan.forbidden });
       }
+      if (scan.truncated > 0) {
+        this.logger.warn('listes Dependabot coupées à la limite de pages', {
+          truncated: scan.truncated,
+        });
+      }
     } catch (error) {
       const code = errorCode(error) ?? 'erreur';
       this.logger.error('alertes Dependabot indisponibles', { code });
-      await this.messenger.send(formatDependabotUnavailable(code));
+      if ((await this.state.get(LAST_ERROR_KEY)) !== code) {
+        await this.messenger.send(formatDependabotUnavailable(code));
+        await this.state.set(LAST_ERROR_KEY, code);
+      }
       return;
     }
+    // Lecture réussie : la prochaine erreur sera de nouveau signalée.
+    if (((await this.state.get(LAST_ERROR_KEY)) ?? '') !== '')
+      await this.state.set(LAST_ERROR_KEY, '');
 
     const seen = await this.readSeen();
     const fresh = alerts.filter((alert) => !seen.has(keyOf(alert)));
