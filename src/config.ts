@@ -1,5 +1,6 @@
 import cron from 'node-cron';
 import type { Logger } from './core/Logger.js';
+import { isSafeStatusUrl } from './services/StatusClient.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -12,6 +13,21 @@ export interface ContactConfig {
 export interface GitHubConfig {
   readonly username: string;
   readonly token: string;
+  /** Récap du soir (`GITHUB_RECAP_CRON`). */
+  readonly cron: string;
+  /** Alertes Dependabot (`DEPENDABOT_CRON`). */
+  readonly dependabotCron: string;
+  /** Contrôle de l'expiration du jeton par BotHealth (`HEALTH_CRON`). */
+  readonly healthCron: string;
+}
+
+export interface SitesConfig {
+  /** Route de statut du portfolio (`STATUS_URL`), en https. */
+  readonly url: string;
+  readonly cron: string;
+}
+
+export interface IncidentsConfig {
   readonly cron: string;
 }
 
@@ -39,6 +55,9 @@ export interface Config {
   readonly contact: ContactConfig | undefined;
   readonly github: GitHubConfig | undefined;
   readonly calendar: CalendarConfig | undefined;
+  readonly sites: SitesConfig | undefined;
+  /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
+  readonly incidents: IncidentsConfig;
   /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
   readonly incomplete: readonly IncompleteSection[];
 }
@@ -48,6 +67,10 @@ export const DEFAULTS = {
   STATE_DIR: './state',
   GITHUB_RECAP_CRON: '0 21 * * *',
   AGENDA_CRON: '30 7 * * *',
+  SITES_CRON: '*/5 * * * *',
+  HEALTH_CRON: '0 9 * * *',
+  DEPENDABOT_CRON: '0 9 * * *',
+  INCIDENTS_CRON: '*/15 * * * *',
 } as const;
 
 /**
@@ -139,6 +162,8 @@ export function loadConfig(env: Env, logger: Logger): Config {
     username: githubVars.GITHUB_USERNAME,
     token: githubVars.GITHUB_TOKEN,
     cron: cronExpression('GITHUB_RECAP_CRON'),
+    dependabotCron: cronExpression('DEPENDABOT_CRON'),
+    healthCron: cronExpression('HEALTH_CRON'),
   };
 
   const calendarVars = section('calendar', [
@@ -151,6 +176,24 @@ export function loadConfig(env: Env, logger: Logger): Config {
     cron: cronExpression('AGENDA_CRON'),
   };
 
+  // STATUS_URL invalide (pas https, identifiants ou port) : section incomplète, comme une variable
+  // manquante. BotHealth la signale ; la valeur n'est jamais journalisée.
+  const sitesVars = section('sites', ['STATUS_URL']);
+  let sites: SitesConfig | undefined;
+  if (sitesVars !== undefined) {
+    if (isSafeStatusUrl(sitesVars.STATUS_URL)) {
+      sites = { url: sitesVars.STATUS_URL, cron: cronExpression('SITES_CRON') };
+    } else {
+      logger.warn('module désactivé : configuration invalide', {
+        module: 'sites',
+        invalid: 'STATUS_URL',
+      });
+      incomplete.push({ module: 'sites', missing: ['STATUS_URL'] });
+    }
+  }
+
+  const incidents: IncidentsConfig = { cron: cronExpression('INCIDENTS_CRON') };
+
   return {
     discordToken,
     ownerUserId,
@@ -159,6 +202,8 @@ export function loadConfig(env: Env, logger: Logger): Config {
     contact,
     github,
     calendar,
+    sites,
+    incidents,
     incomplete,
   };
 }

@@ -26,6 +26,8 @@ describe('loadConfig', () => {
       contact: undefined,
       github: undefined,
       calendar: undefined,
+      sites: undefined,
+      incidents: { cron: '*/15 * * * *' },
       incomplete: [],
     });
     expect(logger.byLevel('warn')).toHaveLength(0);
@@ -42,6 +44,7 @@ describe('loadConfig', () => {
       GITHUB_TOKEN: 'fake-github-token',
       GOOGLE_CALENDAR_ID: 'fake-calendar-id',
       GOOGLE_APPLICATION_CREDENTIALS: '/fake/path/key.json',
+      STATUS_URL: 'https://status.example.invalid/api/status',
     });
     expect(config.timezone).toBe('UTC');
     expect(config.stateDir).toBe('/var/lib/fake');
@@ -53,7 +56,14 @@ describe('loadConfig', () => {
       username: 'fake-user',
       token: 'fake-github-token',
       cron: '0 21 * * *',
+      dependabotCron: '0 9 * * *',
+      healthCron: '0 9 * * *',
     });
+    expect(config.sites).toEqual({
+      url: 'https://status.example.invalid/api/status',
+      cron: '*/5 * * * *',
+    });
+    expect(config.incidents).toEqual({ cron: '*/15 * * * *' });
     expect(config.calendar).toEqual({
       calendarId: 'fake-calendar-id',
       credentialsPath: '/fake/path/key.json',
@@ -117,6 +127,65 @@ describe('loadConfig', () => {
     expect(() => load({ ...BASE, ...calendar, AGENDA_CRON: 'tous les jours' })).toThrow(
       'AGENDA_CRON',
     );
+  });
+
+  const GITHUB = { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' };
+  const SITES = { STATUS_URL: 'https://status.example.invalid/api/status' };
+
+  it.each<[string, Env]>([
+    ['DEPENDABOT_CRON', GITHUB],
+    ['HEALTH_CRON', GITHUB],
+    ['SITES_CRON', SITES],
+    ['INCIDENTS_CRON', {}],
+  ])('refuse un %s invalide en nommant la variable, sans sa valeur', (name, section) => {
+    const invalid = 'valeur-cron-invalide';
+    let thrown: unknown;
+    try {
+      load({ ...BASE, ...section, [name]: invalid });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as ConfigError).code).toBe(name);
+    expect((thrown as Error).message).not.toContain(invalid);
+  });
+
+  it('accepte les nouveaux crons personnalisés', () => {
+    const { config } = load({
+      ...BASE,
+      ...GITHUB,
+      ...SITES,
+      DEPENDABOT_CRON: '0 8 * * 1',
+      HEALTH_CRON: '30 8 * * *',
+      SITES_CRON: '*/10 * * * *',
+      INCIDENTS_CRON: '*/30 * * * *',
+    });
+    expect(config.github?.dependabotCron).toBe('0 8 * * 1');
+    expect(config.github?.healthCron).toBe('30 8 * * *');
+    expect(config.sites?.cron).toBe('*/10 * * * *');
+    expect(config.incidents.cron).toBe('*/30 * * * *');
+  });
+
+  it('ignore les crons GitHub et sites quand leur section est absente', () => {
+    const { config } = load({ ...BASE, DEPENDABOT_CRON: 'x', HEALTH_CRON: 'x', SITES_CRON: 'x' });
+    expect(config.github).toBeUndefined();
+    expect(config.sites).toBeUndefined();
+  });
+
+  it.each([
+    'http://status.example.invalid/api/status',
+    'https://user:motdepasse@status.example.invalid/api/status',
+    'https://status.example.invalid:8443/api/status',
+    'pas une url',
+  ])('STATUS_URL invalide (%s) : section incomplète, sans la valeur au journal', (url) => {
+    const { config, logger } = load({ ...BASE, STATUS_URL: url });
+    expect(config.sites).toBeUndefined();
+    expect(config.incomplete).toEqual([{ module: 'sites', missing: ['STATUS_URL'] }]);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { module: 'sites', invalid: 'STATUS_URL' },
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain('motdepasse');
+    expect(JSON.stringify(logger.entries)).not.toContain('status.example');
   });
 
   it('accepte un cron personnalisé valide', () => {

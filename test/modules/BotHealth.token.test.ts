@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BotHealth, calendarDaysBetween } from '../../src/modules/BotHealth.js';
+import { BotHealth, calendarDaysBetween, TOKEN_REJECTED_DM } from '../../src/modules/BotHealth.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { TokenExpirationSource } from '../../src/services/GitHubTokenClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
@@ -163,12 +163,87 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     expect(messenger.sent).toHaveLength(2);
   });
 
-  it('expiration déjà passée : « a expiré »', async () => {
+  it('expiration déjà passée : « a expiré le … »', async () => {
     const expiration = new Date('2027-03-01T08:30:00Z');
     const { health, messenger, setNow } = setupAt(expiration);
     setNow('2027-03-01T10:00:00Z');
     await health.checkToken();
     expect(messenger.sent[0]).toContain('a expiré');
+    expect(messenger.sent[0]).toContain('Il a expiré le 1 mars 2027');
+    expect(messenger.sent[0]).not.toContain('demain');
+  });
+
+  it('après le DM de la veille, l’échéance passée donne un seul DM « a expiré »', async () => {
+    const expiration = new Date('2027-03-01T08:30:00Z');
+    const { health, messenger, setNow } = setupAt(expiration);
+    setNow('2027-02-28T08:00:00Z');
+    await health.checkToken();
+    setNow('2027-03-02T08:00:00Z');
+    await health.checkToken();
+    setNow('2027-03-03T08:00:00Z');
+    await health.checkToken();
+    expect(messenger.sent).toHaveLength(2);
+    expect(messenger.sent[0]).toContain('expire demain');
+    expect(messenger.sent[1]).toContain('a expiré');
+  });
+
+  it('401 (jeton expiré ou révoqué) : un seul DM « refusé » par démarrage', async () => {
+    const source = { tokenExpiration: () => Promise.reject(new GitHubError('401')) };
+    const { health, messenger, logger } = setup(source);
+    await health.checkToken();
+    await health.checkToken();
+    expect(messenger.sent).toEqual([TOKEN_REJECTED_DM]);
+    expect(TOKEN_REJECTED_DM).toContain('Jeton GitHub du bot refusé (401)');
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { code: '401' },
+      undefined,
+      { code: '401' },
+    ]);
+    // Nouveau démarrage (nouvelle instance) : le DM repart une fois.
+    const restarted = setup(source);
+    await restarted.health.checkToken();
+    expect(restarted.messenger.sent).toEqual([TOKEN_REJECTED_DM]);
+  });
+
+  it('401 : un DM en échec est retenté au contrôle suivant', async () => {
+    let fail = true;
+    const messenger = {
+      sent: [] as string[],
+      send(text: string) {
+        if (fail) return Promise.reject(Object.assign(new Error('x'), { code: 50007 }));
+        this.sent.push(text);
+        return Promise.resolve();
+      },
+    };
+    const logger = new FakeLogger();
+    const health = new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      logger,
+      token: {
+        source: { tokenExpiration: () => Promise.reject(new GitHubError('401')) },
+        state: new InMemoryStateStore(),
+        cron: '0 9 * * *',
+        timezone: 'Europe/Paris',
+      },
+    });
+    await health.checkToken();
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: '50007' }]);
+    fail = false;
+    await health.checkToken();
+    await health.checkToken();
+    expect(messenger.sent).toEqual([TOKEN_REJECTED_DM]);
+  });
+
+  it('autre code (403, timeout) : aucun DM « refusé »', async () => {
+    for (const code of ['403', 'timeout']) {
+      const { health, messenger } = setup({
+        tokenExpiration: () => Promise.reject(new GitHubError(code)),
+      });
+      await health.checkToken();
+      expect(messenger.sent).toEqual([]);
+    }
   });
 
   it('DM en échec : journal avec le code, seuil non mémorisé, renvoyé au contrôle suivant', async () => {
@@ -210,6 +285,12 @@ describe('calendarDaysBetween', () => {
     ['2027-03-01T08:00:00Z', '2027-03-01T23:30:00Z', 1], // 00:30 le 2 mars à Paris
     ['2027-02-28T08:00:00Z', '2027-03-01T08:30:00Z', 1],
     ['2027-03-27T08:00:00Z', '2027-03-29T08:00:00Z', 2], // passage à l'heure d'été
+    ['2026-10-24T08:00:00Z', '2026-10-26T08:00:00Z', 2], // passage à l'heure d'hiver (25 oct.)
+    ['2026-10-25T08:00:00Z', '2026-10-25T22:30:00Z', 0], // 23:30 à Paris, après le passage
+    ['2026-10-25T08:00:00Z', '2026-10-25T23:30:00Z', 1], // 00:30 le 26 à Paris
+    ['2026-12-31T22:30:00Z', '2026-12-31T23:30:00Z', 1], // réveillon : 23:30 → 00:30 le 1er janv.
+    ['2026-12-31T08:00:00Z', '2027-01-01T08:00:00Z', 1], // changement d'année
+    ['2027-01-01T08:00:00Z', '2026-12-31T08:00:00Z', -1], // date passée
   ])('%s → %s : %i', (from, to, days) => {
     expect(calendarDaysBetween(new Date(from), new Date(to), 'Europe/Paris')).toBe(days);
   });
