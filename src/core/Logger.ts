@@ -89,7 +89,7 @@ const SAFE_CODE = /^[A-Za-z0-9_.-]{1,40}$/;
  * Code d'une erreur (`DiscordAPIError.code`, `errno` Node, nom de variable d'une `ConfigError`…),
  * s'il est un nombre ou une chaîne de forme {@link SAFE_CODE}. Sinon ignoré.
  */
-function errorCode(error: unknown): string | undefined {
+export function errorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const { code } = error;
   if (typeof code !== 'number' && typeof code !== 'string') return undefined;

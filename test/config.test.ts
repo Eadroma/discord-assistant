@@ -26,6 +26,7 @@ describe('loadConfig', () => {
       contact: undefined,
       github: undefined,
       calendar: undefined,
+      incomplete: [],
     });
     expect(logger.byLevel('warn')).toHaveLength(0);
   });
@@ -140,6 +141,10 @@ describe('loadConfig', () => {
       { module: 'github', missing: 'GITHUB_TOKEN' },
       { module: 'calendar', missing: 'GOOGLE_CALENDAR_ID' },
     ]);
+    expect(config.incomplete).toEqual([
+      { module: 'github', missing: ['GITHUB_TOKEN'] },
+      { module: 'calendar', missing: ['GOOGLE_CALENDAR_ID'] },
+    ]);
   });
 
   it('désactive le module contact sans id de webhook, avec un avertissement', () => {
@@ -154,6 +159,7 @@ describe('loadConfig', () => {
     const { config, logger } = load({ ...BASE, GITHUB_RECAP_CRON: '0 21 * * *' });
     expect(config.github).toBeUndefined();
     expect(logger.byLevel('warn')).toHaveLength(0);
+    expect(config.incomplete).toEqual([]);
   });
 
   it('refuse un fuseau horaire inconnu', () => {

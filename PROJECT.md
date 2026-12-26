@@ -71,6 +71,8 @@ src/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
+    BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec)
+  format/health.ts           # texte du DM de BotHealth : noms de modules, noms de variables, codes SAFE_CODE
   format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé)
 test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
 test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler, InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
