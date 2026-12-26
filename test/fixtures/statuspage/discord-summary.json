@@ -1,0 +1,36 @@
+{
+  "page": {
+    "id": "srhpyqt94yxb",
+    "name": "Discord",
+    "url": "https://discordstatus.com"
+  },
+  "components": [
+    {
+      "id": "rhznvxg4v7yh",
+      "name": "API",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "r3wq1zsx72bz",
+      "name": "Media Proxy",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "x7rnz0t7dpnp",
+      "name": "Gateway",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    }
+  ],
+  "incidents": [],
+  "scheduled_maintenances": [],
+  "status": {
+    "indicator": "none",
+    "description": "All Systems Operational"
+  }
+}

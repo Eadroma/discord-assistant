@@ -1,0 +1,36 @@
+{
+  "page": {
+    "id": "kctbh9vrtdwd",
+    "name": "GitHub",
+    "url": "https://www.githubstatus.com"
+  },
+  "components": [
+    {
+      "id": "brv1bkgrwx7q",
+      "name": "API Requests",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "br0l2tvcx85d",
+      "name": "Actions",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    },
+    {
+      "id": "pjmpxvq2cmr2",
+      "name": "Copilot",
+      "status": "operational",
+      "group_id": null,
+      "group": false
+    }
+  ],
+  "incidents": [],
+  "scheduled_maintenances": [],
+  "status": {
+    "indicator": "none",
+    "description": "All Systems Operational"
+  }
+}
