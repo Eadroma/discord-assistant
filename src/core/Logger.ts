@@ -73,26 +73,60 @@ export class ConsoleLogger implements Logger {
  * Décrit une erreur inconnue en une chaîne courte : son nom, suivi de son code s'il existe
  * (`TypeError`, `Error [ECONNRESET]`). Jamais le message ni l'objet : le message d'une erreur
  * réseau ou d'API peut citer la requête, ses en-têtes ou un jeton. Une valeur qui n'est pas une
- * `Error` (chaîne comprise) donne `erreur non standard`, avec son code s'il existe. Un code n'est
- * gardé que s'il est court et sans espace (voir `errorCode`).
+ * `Error` (chaîne comprise) donne `erreur non standard`, avec son code s'il existe. Le nom et le
+ * code passent le même contrôle (voir `isSafeCode`) : un nom refusé devient `Error`, un code
+ * refusé est omis.
  */
 export function describeError(error: unknown): string {
-  const name = error instanceof Error ? error.name : 'erreur non standard';
+  const name =
+    error instanceof Error
+      ? isSafeCode(error.name)
+        ? error.name
+        : 'Error'
+      : 'erreur non standard';
   const code = errorCode(error);
   return code === undefined ? name : `${name} [${code}]`;
 }
 
-/** Forme d'un code journalisable : court, sans espace ni retour à la ligne. */
-const SAFE_CODE = /^[A-Za-z0-9_.-]{1,40}$/;
+/**
+ * Liste blanche des formes journalisables : un nombre de 1 à 6 chiffres (codes de l'API Discord),
+ * ou un identifiant de 1 à 32 caractères `[A-Za-z0-9_.-]` qui commence par une lettre
+ * (`ECONNRESET`, `GITHUB_TOKEN`, `invalid-response`).
+ */
+const SAFE_CODE = /^(?:\d{1,6}|[A-Za-z][A-Za-z0-9_.-]{0,31})$/;
+
+/**
+ * Préfixes de jetons connus (GitHub, clé d'API Google, Slack, clés `sk-`), refusés même s'ils ont
+ * la forme de {@link SAFE_CODE}. Comparés sans tenir compte de la casse.
+ */
+const TOKEN_PREFIXES = [
+  'ghp_',
+  'gho_',
+  'ghs_',
+  'ghu_',
+  'ghr_',
+  'github_pat_',
+  'aiza',
+  'xox',
+  'sk-',
+];
+
+/** Vrai si `text` a une forme de {@link SAFE_CODE} et ne commence par aucun préfixe de jeton. */
+function isSafeCode(text: string): boolean {
+  if (!SAFE_CODE.test(text)) return false;
+  const lower = text.toLowerCase();
+  return !TOKEN_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
 
 /**
  * Code d'une erreur (`DiscordAPIError.code`, `errno` Node, nom de variable d'une `ConfigError`…),
- * s'il est un nombre ou une chaîne de forme {@link SAFE_CODE}. Sinon ignoré.
+ * s'il est un nombre ou une chaîne qui passe {@link isSafeCode}. Sinon `undefined`.
+ * Seul chemin par lequel un code d'erreur entre dans un journal ou un DM.
  */
 export function errorCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const { code } = error;
   if (typeof code !== 'number' && typeof code !== 'string') return undefined;
   const text = String(code);
-  return SAFE_CODE.test(text) ? text : undefined;
+  return isSafeCode(text) ? text : undefined;
 }
