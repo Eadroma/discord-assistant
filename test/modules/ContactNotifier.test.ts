@@ -191,6 +191,19 @@ describe('ContactNotifier', () => {
     expectNoContentLogged(logger);
   });
 
+  it('journalise « inconnu » pour un code refusé par le filtre de Logger', async () => {
+    const fakeToken = `ghp_${'x'.repeat(36)}`;
+    const { notifier, logger } = setup({
+      send: () => Promise.reject(Object.assign(new Error('x'), { code: fakeToken })),
+    });
+    await notifier.relay(contactMessage());
+    expect(logger.entries[0]?.context).toEqual({
+      messageId: '500000000000000005',
+      code: 'inconnu',
+    });
+    expect(JSON.stringify(logger.entries)).not.toContain(fakeToken);
+  });
+
   it('journalise « inconnu » pour une erreur sans code', async () => {
     const { notifier, logger } = setup({ send: () => Promise.reject(new Error(SECRET_CONTENT)) });
     await notifier.relay(contactMessage());

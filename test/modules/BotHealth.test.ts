@@ -6,6 +6,7 @@ import { BotHealth } from '../../src/modules/BotHealth.js';
 import { FakeClient } from '../doubles/FakeClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import type { OwnerMessenger } from '../../src/services/OwnerMessenger.js';
 import { FakeScheduler } from '../doubles/FakeScheduler.js';
 
 /** Faux jeton inventé : il ne doit apparaître ni dans le DM ni dans les journaux. */
@@ -16,12 +17,15 @@ const BASE: Env = {
   OWNER_USER_ID: '100000000000000001',
 };
 
-/** Démarre un Bot avec `modules`, puis BotHealth en dernier (comme main.ts), et émet `clientReady`. */
-async function run(env: Env, modules: Module[] = [], readyCount = 1) {
+/**
+ * Démarre un Bot avec `modules`, puis BotHealth en dernier (comme main.ts), et émet `clientReady`
+ * `readyCount` fois. Le DM part vers `sender` s'il est donné, sinon vers le `messenger` renvoyé.
+ */
+async function run(env: Env, modules: Module[] = [], readyCount = 1, sender?: OwnerMessenger) {
+  const messenger = new FakeMessenger();
   const logger = new FakeLogger();
   const config = loadConfig(env, logger.child('config'));
   const client = new FakeClient();
-  const messenger = new FakeMessenger();
   const bot = new Bot({
     client,
     scheduler: new FakeScheduler(),
@@ -31,15 +35,17 @@ async function run(env: Env, modules: Module[] = [], readyCount = 1) {
   for (const module of modules) bot.register(module);
   bot.register(
     new BotHealth({
-      messenger,
+      messenger: sender ?? messenger,
       disabledModules: () => bot.disabledModules(),
       incomplete: config.incomplete,
       logger: logger.child('health'),
     }),
   );
   await bot.start();
-  for (let i = 0; i < readyCount; i++) client.emitReady();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (let i = 0; i < readyCount; i++) {
+    client.emitReady();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
   return { messenger, logger, bot };
 }
 
@@ -107,8 +113,49 @@ describe('BotHealth', () => {
   });
 
   it("n'envoie qu'un DM par démarrage, même si clientReady est émis plusieurs fois", async () => {
-    const { messenger } = await run(BASE, [failing('cassé', new Error('x'))], 3);
+    const messenger = new FakeMessenger();
+    await run(BASE, [failing('cassé', new Error('x'))], 3, messenger);
     expect(messenger.sent).toHaveLength(1);
+  });
+
+  it('de bout en bout : un start() en échec puis deux clientReady donnent un seul DM', async () => {
+    const messenger = new FakeMessenger();
+    const error = Object.assign(new Error(FAKE_SECRET), { code: 'ECONNRESET' });
+    await run(BASE, [failing('cassé', error)], 2, messenger);
+    expect(messenger.sent).toEqual([
+      expect.stringContaining('`cassé` : échec du démarrage (`ECONNRESET`)'),
+    ]);
+  });
+
+  it("de bout en bout : un DM rejeté n'est pas renvoyé au clientReady suivant", async () => {
+    let calls = 0;
+    const rejecting: OwnerMessenger = {
+      send: () => {
+        calls++;
+        return Promise.reject(Object.assign(new Error(FAKE_SECRET), { code: 50007 }));
+      },
+    };
+    const { logger } = await run(BASE, [failing('cassé', new Error('x'))], 2, rejecting);
+    expect(calls).toBe(1);
+    expect(logger.byLevel('error').map((e) => e.context)).toContainEqual({
+      module: 'bot-health',
+      event: 'ready',
+      error: 'Error [50007]',
+    });
+    expect(JSON.stringify(logger.entries)).not.toContain(FAKE_SECRET);
+  });
+
+  it('refuse un code en forme de jeton dans le DM : il devient « erreur »', async () => {
+    const messenger = new FakeMessenger();
+    const fakeToken = `ghp_${'x'.repeat(36)}`;
+    const { bot } = await run(
+      BASE,
+      [failing('cassé', Object.assign(new Error('x'), { code: fakeToken }))],
+      1,
+      messenger,
+    );
+    expect(bot.disabledModules()).toEqual([{ name: 'cassé', code: 'erreur' }]);
+    expect(messenger.sent[0]).not.toContain(fakeToken);
   });
 
   it('ne réessaie pas après un échec du DM', async () => {

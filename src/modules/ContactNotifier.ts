@@ -1,6 +1,6 @@
 import { SnowflakeUtil, type Message } from 'discord.js';
 import type { ContactConfig } from '../config.js';
-import type { Logger } from '../core/Logger.js';
+import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ModuleEvents } from '../core/Module.js';
 import { formatContactMessage } from '../format/contact.js';
 import { splitMessage } from '../format/split.js';
@@ -132,7 +132,7 @@ export class ContactNotifier implements Module {
     } catch (error) {
       this.logger.error('échec du DM de contact', {
         messageId: message.id,
-        code: errorCode(error),
+        code: errorCode(error) ?? 'inconnu',
       });
       return sent > 0 ? 'partial' : 'failed';
     }
@@ -178,7 +178,7 @@ export class ContactNotifier implements Module {
     try {
       await this.messenger.send(`${FAILED_MESSAGE_TEXT} : ${this.channelLink(message)}`);
     } catch (error) {
-      this.logger.warn("échec du DM d'alerte", { code: errorCode(error) });
+      this.logger.warn("échec du DM d'alerte", { code: errorCode(error) ?? 'inconnu' });
     }
   }
 
@@ -188,7 +188,7 @@ export class ContactNotifier implements Module {
       try {
         await this.saveStartingPoint();
       } catch (error) {
-        this.logger.error('échec du rattrapage', { code: errorCode(error) });
+        this.logger.error('échec du rattrapage', { code: errorCode(error) ?? 'inconnu' });
       }
     } else {
       await this.replaySafely(after);
@@ -200,7 +200,7 @@ export class ContactNotifier implements Module {
     try {
       await this.replay(after);
     } catch (error) {
-      this.logger.error('échec du rattrapage', { code: errorCode(error) });
+      this.logger.error('échec du rattrapage', { code: errorCode(error) ?? 'inconnu' });
     }
   }
 
@@ -251,7 +251,7 @@ export class ContactNotifier implements Module {
     try {
       await this.messenger.send(`${MORE_MESSAGES_TEXT} : ${this.channelLink(last)}`);
     } catch (error) {
-      this.logger.error('échec du DM « autres messages »', { code: errorCode(error) });
+      this.logger.error('échec du DM « autres messages »', { code: errorCode(error) ?? 'inconnu' });
     }
   }
 
@@ -262,7 +262,7 @@ export class ContactNotifier implements Module {
       value = await this.state.get(LAST_CONTACT_MESSAGE_KEY);
     } catch (error) {
       this.logger.warn('état illisible, traité comme un premier démarrage', {
-        code: errorCode(error),
+        code: errorCode(error) ?? 'inconnu',
       });
       return undefined;
     }
@@ -304,7 +304,7 @@ export class ContactNotifier implements Module {
     } catch (error) {
       this.logger.error("échec de l'enregistrement de l'état", {
         messageId: id,
-        code: errorCode(error),
+        code: errorCode(error) ?? 'inconnu',
       });
     }
   }
@@ -337,13 +337,4 @@ function newestFirst(messages: readonly Message[]): Message[] {
     const diff = BigInt(b.id) - BigInt(a.id);
     return diff > 0n ? 1 : diff < 0n ? -1 : 0;
   });
-}
-
-/** Code d'une erreur (`DiscordAPIError.code`, `errno` Node…), sans son message ni la requête. */
-function errorCode(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const { code } = error;
-    if (typeof code === 'number' || typeof code === 'string') return String(code);
-  }
-  return 'inconnu';
 }
