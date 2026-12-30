@@ -96,3 +96,14 @@ it('garde l’en-tête de chaque rubrique quand une source est indisponible', as
   expect(text).toContain('📅 **Agenda** · Aucun événement en cours ou à venir');
   expect(text).not.toContain('Compteurs');
 });
+
+it('affiche l’agenda vide quand aucun événement gardé ne tombe dans la journée', async () => {
+  const { calendar, briefing, messenger } = setup();
+  calendar.events = [
+    { kind: 'all-day', title: 'Hier', startDate: '2026-03-28', endDate: '2026-03-29' },
+  ];
+  await briefing.tasks[0]?.run();
+  const [text] = messenger.sent;
+  expect(text).toContain('📅 **Agenda** · Aucun événement en cours ou à venir');
+  expect(text).not.toContain('Hier');
+});
