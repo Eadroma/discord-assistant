@@ -103,9 +103,10 @@ interface MainState {
  *   nouvelle seulement si la tête change puis remplit de nouveau ces deux conditions.
  *
  * Seul le passage d'un workflow de `main` du vert au rouge donne un message séparé, donc une
- * notification. Un workflow est rouge de son échec jusqu'à la réussite du même run relancé ou d'un
- * run plus récent du même workflow ; un run annulé ou ignoré ne change rien. Chaque workflow a son
- * état : qu'un autre soit déjà rouge, ou repasse au vert, n'y change rien.
+ * notification ; ceux d'un même dépôt au même passage partent ensemble. Un workflow est rouge de
+ * son échec jusqu'à la réussite du même run relancé ou d'un run plus récent du même workflow ; un
+ * run annulé ou ignoré ne change rien. Chaque workflow a son état : qu'un autre soit déjà rouge, ou
+ * repasse au vert, n'y change rien.
  *
  * Salon privé obligatoire : à la connexion (`ready`), le module vérifie que `@everyone` ne voit pas
  * le salon. Avant ce contrôle, si le salon est public ou si la permission est illisible, aucun
@@ -246,17 +247,19 @@ export class CiPrAlerts implements Module {
     });
   }
 
-  /** Un message par workflow qui vient de passer au rouge ; un échec est retenté au passage suivant. */
+  /**
+   * Un message par dépôt, qui nomme tous ses workflows à notifier. Après un échec, rien ne change :
+   * ils repartent au passage suivant, avec ceux passés au rouge entre-temps.
+   */
   private async notifyRed(): Promise<void> {
     const memory = await this.loadMain();
     for (const repo of this.repos) {
-      const main = memory.get(repo);
-      for (const [workflow, name] of [...(main?.notify ?? [])]) {
-        if (!(await this.daily.notifyMainRed(repo, name))) continue;
-        main?.notify.delete(workflow);
-        await this.write(MAIN_KEY, mainJson(memory));
-        this.logger.info('passage de main au rouge notifié');
-      }
+      const notify = memory.get(repo)?.notify;
+      if (notify === undefined || notify.size === 0) continue;
+      if (!(await this.daily.notifyMainRed(repo, [...notify.values()]))) continue;
+      notify.clear();
+      await this.write(MAIN_KEY, mainJson(memory));
+      this.logger.info('passage de main au rouge notifié');
     }
   }
 

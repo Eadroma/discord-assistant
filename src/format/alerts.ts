@@ -8,6 +8,8 @@ import { SAFE_URL } from './pendingPrs.js';
 export const MAX_LINE = 120;
 /** Nom de workflow dans la notification : court, pour que le lien reste visible sur mobile. */
 export const MAX_NOTIFIED_WORKFLOW = 40;
+/** Workflows nommés dans la notification : au-delà, seul leur nombre est donné. */
+export const MAX_NOTIFIED_NAMES = 3;
 /** Alertes par page de l'encadré. */
 export const ALERTS_PER_PAGE = 5;
 /** Alertes gardées par jour : au-delà, les plus anciennes sont oubliées. */
@@ -165,12 +167,19 @@ function formatAlert(alert: Alert, tz: string, max: number): string {
 }
 
 /**
- * Message séparé quand un workflow de `main` passe au rouge ; `workflow` : son nom, coupé à
- * {@link MAX_NOTIFIED_WORKFLOW}, omis s'il est vide ; `url` : lien de l'encadré du jour, s'il existe.
+ * Message séparé quand des workflows de `main` passent au rouge ; `workflows` : leurs noms, chacun
+ * coupé à {@link MAX_NOTIFIED_WORKFLOW}, sans les vides. Les {@link MAX_NOTIFIED_NAMES} premiers
+ * sont affichés, puis « + N » ; `url` : lien de l'encadré du jour, s'il existe.
  */
-export function formatMainRed(repo: string, workflow: string, url?: string): string {
-  const name = oneLine(workflow) === '' ? '' : ` · ${safeLine(workflow, MAX_NOTIFIED_WORKFLOW)}`;
-  const text = `🔴 **CI en échec sur \`main\`** · ${repoName(repo)}${name}`;
+export function formatMainRed(repo: string, workflows: readonly string[], url?: string): string {
+  const names = workflows.filter((name) => oneLine(name) !== '');
+  const shown = names
+    .slice(0, MAX_NOTIFIED_NAMES)
+    .map((name) => safeLine(name, MAX_NOTIFIED_WORKFLOW))
+    .join(', ');
+  const more = names.length - MAX_NOTIFIED_NAMES;
+  const list = `${shown === '' ? '' : ` · ${shown}`}${more > 0 ? ` + ${String(more)}` : ''}`;
+  const text = `🔴 **CI en échec sur \`main\`** · ${repoName(repo)}${list}`;
   return url === undefined ? text : `${text} · [Voir les alertes du jour](${url})`;
 }
 

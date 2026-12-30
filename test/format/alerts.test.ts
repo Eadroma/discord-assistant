@@ -104,7 +104,7 @@ describe('formatAlertsPage', () => {
     const { embed } = formatAlertsPage([red(), green(), restored()], PARIS);
     const texts = [
       JSON.stringify(embed),
-      formatMainRed('octo-user/projet', 'CI', 'https://x.test'),
+      formatMainRed('octo-user/projet', ['CI'], 'https://x.test'),
     ];
     expect(texts.join('\n')).not.toMatch(/prête|fusionnable|ready/i);
   });
@@ -178,16 +178,18 @@ describe('formatAlertsPage', () => {
 
 describe('formatMainRed', () => {
   it('une ligne, avec ou sans lien', () => {
-    expect(formatMainRed('octo-user/projet', 'Deploy', 'https://discord.com/channels/1/2/3')).toBe(
+    expect(
+      formatMainRed('octo-user/projet', ['Deploy'], 'https://discord.com/channels/1/2/3'),
+    ).toBe(
       '🔴 **CI en échec sur `main`** · `projet` · Deploy · [Voir les alertes du jour](https://discord.com/channels/1/2/3)',
     );
-    expect(formatMainRed('octo-user/projet', 'Deploy')).toBe(
+    expect(formatMainRed('octo-user/projet', ['Deploy'])).toBe(
       '🔴 **CI en échec sur `main`** · `projet` · Deploy',
     );
   });
 
   it.each(['', ' \n\t', '\u202e'])('nom vide (%j) : omis', (workflow) => {
-    expect(formatMainRed('octo-user/projet', workflow)).toBe(
+    expect(formatMainRed('octo-user/projet', [workflow])).toBe(
       '🔴 **CI en échec sur `main`** · `projet`',
     );
   });
@@ -195,22 +197,54 @@ describe('formatMainRed', () => {
   it('nom de workflow long : coupé à 40 dans la notification, complet dans l’encadré', () => {
     const exact = 'w'.repeat(MAX_NOTIFIED_WORKFLOW);
     expect(MAX_NOTIFIED_WORKFLOW).toBe(40);
-    expect(formatMainRed('octo-user/projet', exact)).toContain(` · ${exact}`);
-    expect(formatMainRed('octo-user/projet', `${exact}w`, 'https://x.test')).toBe(
+    expect(formatMainRed('octo-user/projet', [exact])).toContain(` · ${exact}`);
+    expect(formatMainRed('octo-user/projet', [`${exact}w`], 'https://x.test')).toBe(
       `🔴 **CI en échec sur \`main\`** · \`projet\` · ${'w'.repeat(39)}… · [Voir les alertes du jour](https://x.test)`,
     );
     expect(describePage([red({ workflow: `${exact}w` })])).toContain(`${exact}w`);
   });
 
   it('nom de workflow échappé, sur une ligne, sans lien ni mention, coupé', () => {
-    const text = formatMainRed('octo-user/projet', '*a* `b`\n<@1> [c](https://x.test) \u202ed');
+    const text = formatMainRed('octo-user/projet', ['*a* `b`\n<@1> [c](https://x.test) \u202ed']);
     expect(text).toBe(
       '🔴 **CI en échec sur `main`** · `projet` · ' +
         '\\*a\\* \\`b\\` \\<\\@1\\> \\[c\\]\\(https:\u200b//x.test\\) d',
     );
     const url = 'https://discord.com/channels/1/2/3';
-    expect(formatMainRed('octo-user/projet', '*'.repeat(50_000), url).length).toBeLessThan(400);
+    expect(formatMainRed('octo-user/projet', ['*'.repeat(50_000)], url).length).toBeLessThan(400);
   });
+
+  it.each([
+    [['Deploy', 'check', 'lint'], ' · Deploy, check, lint'],
+    [['Deploy', 'check', 'lint', 'scan'], ' · Deploy, check, lint + 1'],
+    [['Deploy', 'check', 'lint', 'scan', 'docs'], ' · Deploy, check, lint + 2'],
+    [['', 'Deploy', ' \n', 'check', '\u202e', 'lint'], ' · Deploy, check, lint'],
+    [['', ' \n\t', '\u202e', ''], ''],
+    [[], ''],
+  ])('plusieurs workflows %j → « %s »', (workflows, list) => {
+    expect(formatMainRed('octo-user/projet', workflows)).toBe(
+      `🔴 **CI en échec sur \`main\`** · \`projet\`${list}`,
+    );
+  });
+
+  it('plusieurs noms : chacun est échappé et coupé à 40', () => {
+    const names = ['<@1>', '[c](https://x.test)', 'w'.repeat(41)];
+    expect(formatMainRed('octo-user/projet', names)).toBe(
+      '🔴 **CI en échec sur `main`** · `projet` · ' +
+        `\\<\\@1\\>, \\[c\\]\\(https:\u200b//x.test\\), ${'w'.repeat(39)}…`,
+    );
+  });
+
+  it.each(['*'.repeat(50_000), '://'.repeat(500), '👨‍👩‍👧‍👦'.repeat(200), `e${'\u0301'.repeat(3000)}`])(
+    'pire cas, 50 noms très longs : sous les 2000 caractères de Discord',
+    (name) => {
+      const repo = `${'o'.repeat(39)}/${'r'.repeat(100)}`;
+      const url = `https://discord.com/channels/${Array(3).fill('9'.repeat(20)).join('/')}`;
+      const text = formatMainRed(repo, Array<string>(50).fill(name), url);
+      expect(text.length).toBeLessThan(2000);
+      expect(text).toContain(' + 47 · [Voir les alertes du jour](');
+    },
+  );
 });
 
 describe('commitTitle', () => {
