@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Vérifie la section « ## Changelog » du corps d'une PR, lu dans la variable BODY.
+# BODY est un texte de tiers : il n'est ni évalué, ni réaffiché (une ligne « ::… » serait une commande du runner).
+set -euo pipefail
+export LC_ALL=C.UTF-8 # la longueur se compte en caractères, pas en octets
+
+readonly MAX=300
+readonly HELP='1 ou 2 phrases pour le propriétaire sur ce qui change à l’usage, ou « Aucun changement visible. »'
+
+fail() {
+  echo "::error title=Changelog::$1"
+  exit 1
+}
+
+found=false
+in_section=false
+in_comment=false
+text=''
+
+while IFS= read -r line || [[ -n $line ]]; do
+  line=${line%$'\r'}
+
+  if $in_comment; then
+    [[ $line == *'-->'* ]] || continue
+    line=${line#*'-->'}
+    in_comment=false
+  fi
+  while [[ $line == *'<!--'* ]]; do
+    before=${line%%'<!--'*}
+    after=${line#*'<!--'}
+    if [[ $after == *'-->'* ]]; then
+      line=$before${after#*'-->'}
+    elif $in_section || [[ $before =~ ^[[:space:]]*$ ]]; then
+      line=$before
+      in_comment=true
+    else
+      break # « <!-- » cité au milieu d'une phrase, hors de la section : pas un commentaire
+    fi
+  done
+
+  if [[ $line =~ ^'## ' ]]; then
+    $in_section && break
+    if [[ $line =~ ^'## '[[:space:]]*Changelog[[:space:]]*$ ]]; then
+      found=true
+      in_section=true
+    fi
+    continue
+  fi
+
+  if $in_section; then
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -z $line ]] || text+=${text:+$'\n'}$line
+  fi
+done <<<"${BODY:-}"
+
+$found || fail "Section « ## Changelog » absente. Ajoutez-la à la description de la PR : $HELP"
+[[ $text =~ [[:alnum:]] ]] || fail "Section « ## Changelog » vide. Écrivez-y $HELP"
+((${#text} <= MAX)) || fail "Section « ## Changelog » trop longue : ${#text} caractères, $MAX au plus. Gardez $HELP"
+
+echo "Section « ## Changelog » valide (${#text} caractères)."
