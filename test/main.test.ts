@@ -444,7 +444,13 @@ describe('buildModules : PR, alertes et agents (#10, #12, #13, #14)', () => {
     const logger = new FakeLogger();
     const client = new FakeClient();
     const scheduler = new FakeScheduler();
-    const bot = new Bot({ client, scheduler, logger, token: 'fake-discord-token' });
+    const bot = new Bot({
+      client,
+      scheduler,
+      logger,
+      token: 'fake-discord-token',
+      ownerUserId: '100000000000000001',
+    });
     const unreadable = {
       user: null,
       channels: {

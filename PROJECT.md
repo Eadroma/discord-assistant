@@ -30,7 +30,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | DependabotAlerts | DependabotClient, StateStore | DM |
 | SiteMonitor | StatusClient, SiteProber, StateStore, DailyCounters | DM |
 | ServiceIncidents | StatusPageClient, StateStore | DM |
-| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore | ChannelMessenger (salon d'alertes privé) |
+| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore, DailyAlerts | ChannelMessenger (salon d'alertes privé) : un encadré par jour, une notification quand `main` passe au rouge |
 | PendingPrs (`/pr`) | PullRequestClient | réponse éphémère |
 | AgentsWeeklyReport | PullRequestClient | DM |
 | WeeklyReport | DailyCounters | DM |
@@ -46,7 +46,7 @@ Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonF
 
 Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
 
-Données : rien n'est stocké hors de `STATE_DIR/state.json`, jamais de contenu de message. Chaque module garde son propre préfixe de clé :
+Données : rien n'est stocké hors de `STATE_DIR/state.json`. On n'y garde que des identifiants et du contenu public de GitHub d'un jour au plus, jamais de données personnelles, ni de contenu de message. Chaque module garde son propre préfixe de clé :
 
 | Clé | Module | Contenu |
 |---|---|---|
@@ -55,6 +55,8 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json`, jamais de contenu 
 | `dependabotSeenAlerts`, `dependabotLastError` | DependabotAlerts | alertes déjà signalées (`propriétaire/dépôt#n`), dernier code d'erreur |
 | `sites:list`, `sites:listState`, `sites:state` | SiteMonitor | liste des sites, échecs de sa lecture, état haut/bas |
 | `ciPrAlertsRuns`, `ciPrAlertsPrs` | CiPrAlerts | runs en échec et têtes de PR déjà signalés |
+| `ciPrAlertsMain` | CiPrAlerts | par dépôt : workflows rouges sur `main` (id du workflow, id du run), notification encore à envoyer |
+| `alerts:day` | DailyAlerts (encadré de CiPrAlerts) | alertes du jour, 200 au plus : dépôt, id du run ou numéro de PR, état, heure, titre de PR ou première ligne du commit (120 caractères), nom du workflow, SHA court ; id du message de l'encadré. Effacées au changement de jour (`TZ`) et au démarrage. Le lien est reconstruit à l'affichage, pas stocké ; chaque champ est validé ou échappé de nouveau |
 | `weekly:YYYY-MM-DD` | DailyCounters (bilan de la semaine) | nombres, noms de dépôts, ids de sites ; 14 jours |
 | `reportedIncidents.<service>` | ServiceIncidents | ids des incidents déjà signalés |
 | `health:token-expiration:<date>` | BotHealth | dernier rappel d'expiration envoyé |
@@ -92,8 +94,9 @@ src/
     Logger.ts                # interface Logger (info, warn, error, child) + ConsoleLogger (stdout/stderr → journald)
   services/
     OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
-    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi, visibilité pour @everyone ; `post`/`edit` : encadré avec boutons, refusé si le salon n'est pas privé, droit Embed Links requis)
+    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi, visibilité pour @everyone ; `post`/`edit` : encadré avec boutons, refusé si le salon n'est pas privé, droit Embed Links requis, limites de Discord vérifiées avant l'appel)
     PullRequestClient.ts     # interface + GitHubPullRequestClient (PR ouvertes, CI, relectures, PR fermées)
+    DailyAlerts.ts           # encadré des alertes du jour : état `alerts:day`, pages, archivage au changement de jour
     DailyCounters.ts         # compteurs quotidiens du bilan de la semaine, sur StateStore
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
     StateStore.ts            # interface + JsonFileStateStore (écriture atomique)
@@ -161,8 +164,8 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 ## 9. Zones sensibles (avis humain)
 - Secrets (jeton du bot, jeton GitHub, clé du compte de service Google) : uniquement dans `/etc/discord-assistant/env` et `/etc/discord-assistant/google-sa.json` sur le serveur (mode 600, propriétaire = utilisateur du service). Saisis par le propriétaire, jamais par un agent.
 - Jeton GitHub : fine-grained, en lecture seule, limité aux dépôts voulus, avec une date d'expiration. Permissions de dépôt, toutes en lecture : Metadata, Contents (`compare`), Pull requests (`pulls`, relectures), Checks (check runs), Commit statuses, Actions (runs de `main`) et Dependabot alerts ; permission de compte Events en lecture pour les événements privés. Aucun droit d'écriture. Jamais un jeton classique avec le scope `repo`.
-- Salon d'alertes (`ALERTS_CHANNEL_ID`) : privé, seuls le propriétaire et le bot y ont accès (les alertes citent dépôts, titres et commits). Le bot n'y a que Voir le salon et Envoyer des messages. Au `ready`, `CiPrAlerts` vérifie que `@everyone` ne le voit pas ; sinon, ou si c'est illisible, il reste inactif et `BotHealth` le signale. Des dépôts privés dans `ALERTS_REPOS` seulement dans ce cas.
-- Invitation du bot : scopes `bot` et `applications.commands`, permissions View Channels et Read Message History ; Send Messages seulement sur le salon d'alertes.
+- Salon d'alertes (`ALERTS_CHANNEL_ID`) : privé, seuls le propriétaire et le bot y ont accès (les alertes citent dépôts, titres et commits). Le bot n'y a que Voir le salon, Envoyer des messages et Intégrer des liens. Au `ready`, `CiPrAlerts` vérifie que `@everyone` ne le voit pas ; sinon, ou si c'est illisible, il reste inactif et `BotHealth` le signale. Des dépôts privés dans `ALERTS_REPOS` seulement dans ce cas.
+- Invitation du bot : scopes `bot` et `applications.commands`, permissions View Channels et Read Message History ; Send Messages et Embed Links seulement sur le salon d'alertes.
 - Rendre le dépôt public : après relecture Sécurité de tout l'historique, décision du propriétaire.
 - Contenu des messages de contact (nom, e-mail, téléphone) : transféré en DM au propriétaire uniquement, jamais journalisé ni stocké.
 

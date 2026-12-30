@@ -1,8 +1,10 @@
+import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { ConfigError } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
-import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
-import { formatCiFailure, formatPrGreen } from '../format/alerts.js';
+import type { Module, ModuleButtons, ModuleEvents, ScheduledTask } from '../core/Module.js';
+import { ALERTS_BUTTON_PREFIX, commitTitle, parseAlertsCustomId } from '../format/alerts.js';
 import type { ChannelIssue, ChannelMessenger } from '../services/ChannelMessenger.js';
+import type { DailyAlerts } from '../services/DailyAlerts.js';
 import { GitHubError, type GitHubHttp } from '../services/GitHubHttp.js';
 import { REPO } from '../services/githubPatterns.js';
 import type { OpenPullRequest, PullRequestClient } from '../services/PullRequestClient.js';
@@ -21,7 +23,10 @@ export interface CiPrAlertsDeps {
   readonly pullRequests: PullRequestClient;
   /** Lecture des runs de CI de `main`. */
   readonly github: Pick<GitHubHttp, 'get'>;
-  readonly channel: ChannelMessenger;
+  /** Contrôle « salon privé » à la connexion ; les messages passent par `daily`. */
+  readonly channel: Pick<ChannelMessenger, 'isPublic'>;
+  /** Encadré des alertes du jour, dans ce même salon. */
+  readonly daily: DailyAlerts;
   readonly state: StateStore;
   readonly config: CiPrAlertsConfig;
   readonly logger: Logger;
@@ -40,6 +45,10 @@ const MAX_SEEN_RUNS = 50;
 /** Clés de `state.json`. */
 export const RUNS_KEY = 'ciPrAlertsRuns';
 export const PRS_KEY = 'ciPrAlertsPrs';
+export const MAIN_KEY = 'ciPrAlertsMain';
+
+/** Réponse à un clic sur un encadré qui n'est plus celui du jour. */
+export const ARCHIVED = 'Ce récap est archivé.';
 
 /** Code levé par `start()` si la config ne convient pas (le Bot désactive alors le module). */
 export const CONFIG_CODE = 'ALERTS_REPOS';
@@ -51,12 +60,15 @@ const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
 /** Valeur d'une PR dont la base n'est pas encore prise (premier passage). */
 const PENDING_BASE = '';
-/** Valeur d'une PR vue sans CI verte ou avec changements demandés, sans alerte envoyée. */
+/** Valeur d'une PR vue sans CI verte ou avec changements demandés, sans alerte. */
 const NOT_GREEN = '-';
 
-/** Run de CI terminé en échec sur `main`, lu et validé. */
-interface FailedRun {
+/** Run de CI terminé sur `main`, réussi ou en échec, lu et validé. */
+interface MainRun {
   readonly id: number;
+  readonly failed: boolean;
+  /** Id du workflow, `0` s'il manque. */
+  readonly workflowId: number;
   /** `run_attempt` s'il est un entier sûr ≥ 1 (Re-run), sinon `undefined`. */
   readonly attempt: number | undefined;
   readonly sha: string;
@@ -64,11 +76,26 @@ interface FailedRun {
   readonly workflow: string;
 }
 
+/** `main` d'un dépôt est rouge tant qu'un de ses workflows l'est. */
+interface MainState {
+  /** Workflows rouges : id du workflow → id de son dernier run en échec. */
+  readonly red: Map<string, number>;
+  /** Passage au rouge pas encore notifié. */
+  notify: boolean;
+}
+
 /**
- * Alertes dans un salon dédié, interrogées chaque minute (pas de webhook) :
- * - CI en échec sur `main` d'un dépôt de `ALERTS_REPOS` : un message par run, jamais deux ;
- * - PR dont la CI est verte et sans changement demandé sur GitHub : un message par tête ; un
- *   nouveau seulement si la tête change puis remplit de nouveau ces deux conditions.
+ * Alertes dans un salon dédié, interrogées chaque minute (pas de webhook). Elles s'ajoutent à
+ * l'encadré du jour ({@link DailyAlerts}), que le propriétaire feuillette avec deux boutons :
+ * - CI en échec sur `main` d'un dépôt de `ALERTS_REPOS` : une alerte par run, jamais deux ;
+ * - retour au vert de `main` : une alerte, quand plus aucun workflow n'est rouge ;
+ * - PR dont la CI est verte et sans changement demandé sur GitHub : une alerte par tête ; une
+ *   nouvelle seulement si la tête change puis remplit de nouveau ces deux conditions.
+ *
+ * Seul le passage de `main` du vert au rouge donne un message séparé, donc une notification. Un
+ * workflow est rouge de son échec jusqu'à la réussite du même run relancé ou d'un run plus récent
+ * du même workflow ; un run annulé ou ignoré ne change rien. Tant qu'un workflow est rouge, l'échec
+ * d'un autre ne notifie pas.
  *
  * Salon privé obligatoire : à la connexion (`ready`), le module vérifie que `@everyone` ne voit pas
  * le salon. Avant ce contrôle, si le salon est public ou si la permission est illisible, aucun
@@ -81,7 +108,7 @@ interface FailedRun {
  *
  * Mémoire : l'état est chargé une fois depuis `StateStore`, puis tenu en mémoire ; chaque passage
  * l'écrit si besoin. Si l'écriture échoue (droits, disque plein), la mémoire suffit pour ne jamais
- * renvoyer une alerte tant que le processus tourne ; l'échec est journalisé une fois par code.
+ * répéter une alerte tant que le processus tourne ; l'échec est journalisé une fois par code.
  * Après un redémarrage, seul l'état écrit compte.
  *
  * Les journaux ne contiennent que des compteurs et des codes : ni dépôt (il peut être privé), ni
@@ -91,9 +118,11 @@ export class CiPrAlerts implements Module {
   public readonly name = 'ci-pr-alerts';
   public readonly events: Partial<ModuleEvents>;
   public readonly tasks: readonly ScheduledTask[];
+  public readonly buttons: ModuleButtons;
   private readonly pullRequests: PullRequestClient;
   private readonly github: Pick<GitHubHttp, 'get'>;
-  private readonly channel: ChannelMessenger;
+  private readonly channel: CiPrAlertsDeps['channel'];
+  private readonly daily: DailyAlerts;
   private readonly state: StateStore;
   private readonly channelId: string;
   private readonly repos: readonly string[];
@@ -103,12 +132,12 @@ export class CiPrAlerts implements Module {
   private running = false;
   /** Rang de la prochaine PR à lire (tour de rôle au-delà de {@link MAX_PRS_PER_TICK}). */
   private cursor = 0;
-  /** Code de la dernière erreur d'envoi journalisée : une erreur répétée n'est écrite qu'une fois. */
-  private lastSendError: string | undefined;
-  /** Même chose pour l'écriture de l'état. */
+  /** Code de la dernière erreur d'écriture journalisée : une erreur répétée n'est écrite qu'une fois. */
   private lastWriteError: string | undefined;
   /** Runs déjà signalés (ou pris dans la base), par dépôt ; `undefined` avant le premier chargement. */
   private runsMemory: Map<string, string[]> | undefined;
+  /** État de `main` par dépôt ; `undefined` avant le premier chargement. */
+  private mainMemory: Map<string, MainState> | undefined;
   /** Tête signalée (ou prise dans la base) par PR ; `undefined` avant le premier chargement. */
   private prsMemory: Map<string, string> | undefined;
   /** Vrai tant que la base des PR reste à prendre (aucun état des PR au chargement). */
@@ -118,6 +147,7 @@ export class CiPrAlerts implements Module {
     this.pullRequests = deps.pullRequests;
     this.github = deps.github;
     this.channel = deps.channel;
+    this.daily = deps.daily;
     this.state = deps.state;
     this.channelId = deps.config.channelId;
     this.repos = deps.config.repos;
@@ -130,9 +160,16 @@ export class CiPrAlerts implements Module {
     this.tasks = [
       { name: 'poll', cron: deps.config.cron ?? DEFAULT_ALERTS_CRON, run: () => this.tick() },
     ];
+    this.buttons = {
+      prefix: ALERTS_BUTTON_PREFIX,
+      handle: (interaction) => this.turnPage(interaction),
+    };
   }
 
-  /** Refuse une config invalide : le Bot désactive le module (BotHealth le signale). */
+  /**
+   * Refuse une config invalide : le Bot désactive le module (BotHealth le signale). Efface ensuite
+   * les alertes d'un jour passé, même si le salon se révèle public.
+   */
   public start(): Promise<void> {
     const reposOk =
       this.repos.length > 0 &&
@@ -151,7 +188,7 @@ export class CiPrAlerts implements Module {
         new ConfigError(CHANNEL_CODE, `${CHANNEL_CODE} doit être un id Discord`),
       );
     }
-    return Promise.resolve();
+    return this.daily.purge();
   }
 
   /**
@@ -178,8 +215,36 @@ export class CiPrAlerts implements Module {
     try {
       await this.checkRuns();
       await this.checkPullRequests();
+      if (await this.daily.sync()) await this.notifyRed();
     } finally {
       this.running = false;
+    }
+  }
+
+  /** Clic sur un bouton : ne fait que changer la page de l'encadré du jour. */
+  private async turnPage(interaction: ButtonInteraction): Promise<void> {
+    await interaction.deferUpdate();
+    const target = parseAlertsCustomId(interaction.customId);
+    if (target === undefined) {
+      throw Object.assign(new Error('bouton invalide'), { code: 'bouton-invalide' });
+    }
+    if (await this.daily.showPage(interaction.message.id, target.date, target.page)) return;
+    await interaction.followUp({
+      content: ARCHIVED,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  /** Un message par dépôt dont `main` vient de passer au rouge ; un échec est retenté au passage suivant. */
+  private async notifyRed(): Promise<void> {
+    const memory = await this.loadMain();
+    for (const repo of this.repos) {
+      const main = memory.get(repo);
+      if (!main?.notify || !(await this.daily.notifyMainRed(repo))) continue;
+      main.notify = false;
+      await this.write(MAIN_KEY, mainJson(memory));
+      this.logger.info('passage de main au rouge notifié');
     }
   }
 
@@ -199,45 +264,82 @@ export class CiPrAlerts implements Module {
 
   private async checkRuns(): Promise<void> {
     const memory = await this.loadRuns();
+    const mains = await this.loadMain();
     const before = JSON.stringify(Object.fromEntries(memory));
+    const mainsBefore = mainJson(mains);
     for (const repo of this.repos) {
-      let runs: FailedRun[];
+      let runs: MainRun[];
       try {
-        runs = await this.failedRuns(repo);
+        runs = await this.mainRuns(repo);
       } catch (error) {
         this.logger.warn('runs de CI indisponibles', { code: errorCode(error) ?? 'erreur' });
         continue;
       }
+      const main = mains.get(repo) ?? { red: new Map<string, number>(), notify: false };
+      mains.set(repo, main);
       const known = memory.get(repo);
-      if (known === undefined) {
-        // Premier passage pour ce dépôt : les échecs déjà présents servent de base, sans alerte.
-        memory.set(repo, runs.map(runKey).slice(0, MAX_SEEN_RUNS));
-        continue;
-      }
-      // Du plus ancien au plus récent.
-      for (const run of [...runs].reverse()) {
-        if (known.includes(runKey(run))) continue;
-        const sent = await this.send(
-          formatCiFailure({
-            repo,
-            runId: run.id,
-            sha: run.sha,
-            message: run.message,
-            workflow: run.workflow,
-          }),
-        );
-        if (!sent) break;
-        known.unshift(runKey(run));
-        known.splice(MAX_SEEN_RUNS);
-        this.logger.info('alerte CI envoyée');
-      }
+      memory.set(repo, await this.applyRuns(repo, runs, main, known));
     }
+    // `main` d'abord : si le processus s'arrête entre les deux, l'échec est relu, pas oublié.
+    const mainsAfter = mainJson(mains);
+    if (mainsAfter !== mainsBefore) await this.write(MAIN_KEY, mainsAfter);
     const after = JSON.stringify(Object.fromEntries(memory));
     if (after !== before) await this.write(RUNS_KEY, after);
   }
 
-  /** Derniers runs terminés en échec sur `main`, du plus récent au plus ancien. */
-  private async failedRuns(repo: string): Promise<FailedRun[]> {
+  /**
+   * Met à jour `main` avec `runs`, du plus ancien au plus récent, et ajoute les alertes. Renvoie les
+   * échecs connus. `known` absent : premier passage pour ce dépôt, les runs déjà présents servent de
+   * base, sans alerte.
+   */
+  private async applyRuns(
+    repo: string,
+    runs: readonly MainRun[],
+    main: MainState,
+    known: readonly string[] | undefined,
+  ): Promise<string[]> {
+    const seen = [...(known ?? [])];
+    for (const run of [...runs].sort((a, b) => a.id - b.id)) {
+      const workflow = String(run.workflowId);
+      const redRun = main.red.get(workflow);
+      const alert = {
+        repo,
+        id: run.id,
+        workflow: run.workflow,
+        sha: run.sha.slice(0, 7),
+        title: commitTitle(run.message),
+      };
+      if (!run.failed) {
+        // Réussite plus ancienne que l'échec : le workflow reste rouge.
+        if (redRun === undefined || run.id < redRun) continue;
+        main.red.delete(workflow);
+        if (main.red.size > 0) continue;
+        main.notify = false;
+        if (known === undefined) continue;
+        await this.daily.add({ kind: 'ci-green', ...alert });
+        this.logger.info('alerte CI ajoutée (retour au vert)');
+        continue;
+      }
+      const isNew = !seen.includes(runKey(run));
+      // Échec déjà connu, suivi d'une réussite : il ne remet pas le workflow au rouge.
+      const superseded = runs.some(
+        (other) => !other.failed && other.workflowId === run.workflowId && other.id > run.id,
+      );
+      if (!isNew && superseded) continue;
+      const wasGreen = main.red.size === 0;
+      main.red.set(workflow, Math.max(redRun ?? 0, run.id));
+      if (!isNew) continue;
+      seen.unshift(runKey(run));
+      if (known === undefined) continue;
+      if (wasGreen) main.notify = true;
+      await this.daily.add({ kind: 'ci-red', ...alert });
+      this.logger.info('alerte CI ajoutée');
+    }
+    return seen.slice(0, MAX_SEEN_RUNS);
+  }
+
+  /** Derniers runs terminés de `main`, réussis ou en échec. */
+  private async mainRuns(repo: string): Promise<MainRun[]> {
     const [owner = '', name = ''] = repo.split('/');
     const body = await this.github.get(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs` +
@@ -302,12 +404,14 @@ export class CiPrAlerts implements Module {
         continue;
       }
       if (previous === headSha) continue;
-      const sent = await this.send(
-        formatPrGreen({ repo: pr.repo, number: pr.number, title: pr.title }),
-      );
-      if (!sent) continue;
+      await this.daily.add({
+        kind: 'pr-green',
+        repo: pr.repo,
+        id: pr.number,
+        title: commitTitle(pr.title),
+      });
       memory.set(key(pr), headSha);
-      this.logger.info('alerte PR envoyée (CI verte, aucun changement demandé)');
+      this.logger.info('alerte PR ajoutée (CI verte, aucun changement demandé)');
     }
     const after = JSON.stringify(Object.fromEntries(memory));
     if (after !== before) await this.write(PRS_KEY, after);
@@ -321,22 +425,6 @@ export class CiPrAlerts implements Module {
     return [...open.slice(start), ...open.slice(0, start)].slice(0, MAX_PRS_PER_TICK);
   }
 
-  /** Envoie dans le salon ; un échec est journalisé (une fois par code) et l'alerte reste à faire. */
-  private async send(text: string): Promise<boolean> {
-    try {
-      await this.channel.send(this.channelId, text);
-      this.lastSendError = undefined;
-      return true;
-    } catch (error) {
-      const code = errorCode(error) ?? 'erreur';
-      if (code !== this.lastSendError) {
-        this.logger.error("échec de l'envoi dans le salon d'alertes", { code });
-        this.lastSendError = code;
-      }
-      return false;
-    }
-  }
-
   /** Runs mémorisés : lus une seule fois depuis `StateStore`, puis tenus en mémoire. */
   private async loadRuns(): Promise<Map<string, string[]>> {
     if (this.runsMemory === undefined) {
@@ -348,6 +436,25 @@ export class CiPrAlerts implements Module {
       }
     }
     return this.runsMemory;
+  }
+
+  /** État de `main` : lu une seule fois ; une entrée mal formée est ignorée. */
+  private async loadMain(): Promise<Map<string, MainState>> {
+    if (this.mainMemory === undefined) {
+      const stored = await this.readJson(MAIN_KEY);
+      this.mainMemory = new Map();
+      for (const [repo, value] of Object.entries(stored ?? {})) {
+        if (!isRecord(value) || !isRecord(value.red)) continue;
+        const red = Object.entries(value.red).filter(
+          (entry): entry is [string, number] => /^\d+$/.test(entry[0]) && isId(entry[1]),
+        );
+        this.mainMemory.set(repo, {
+          red: new Map(red),
+          notify: value.notify === true && red.length > 0,
+        });
+      }
+    }
+    return this.mainMemory;
   }
 
   /** PR mémorisées : lues une seule fois ; sans état des PR, la base reste à prendre. */
@@ -397,29 +504,48 @@ function key(pr: { readonly repo: string; readonly number: number }): string {
   return `${pr.repo.toLowerCase()}#${String(pr.number)}`;
 }
 
-/** Run terminé en échec, ou `undefined` (en cours, réussi, annulé ou mal formé). */
-function parseRun(raw: unknown): FailedRun | undefined {
+/** Run terminé, réussi ou en échec, ou `undefined` (en cours, annulé, ignoré ou mal formé). */
+function parseRun(raw: unknown): MainRun | undefined {
   if (!isRecord(raw)) return undefined;
   const { id, head_sha: sha, status, conclusion, name } = raw;
   if (status !== 'completed' || typeof conclusion !== 'string') return undefined;
-  if (!FAILED_CONCLUSIONS.has(conclusion)) return undefined;
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return undefined;
+  const failed = FAILED_CONCLUSIONS.has(conclusion);
+  if (!failed && conclusion !== 'success') return undefined;
+  if (!isId(id)) return undefined;
   if (typeof sha !== 'string' || !SHA.test(sha)) return undefined;
   const commit = isRecord(raw.head_commit) ? raw.head_commit : {};
   const message = typeof commit.message === 'string' ? commit.message : '';
-  const { run_attempt: rawAttempt } = raw;
-  const attempt =
-    typeof rawAttempt === 'number' && Number.isSafeInteger(rawAttempt) && rawAttempt >= 1
-      ? rawAttempt
-      : undefined;
-  return { id, sha, attempt, message, workflow: typeof name === 'string' ? name : '' };
+  return {
+    id,
+    failed,
+    workflowId: isId(raw.workflow_id) ? raw.workflow_id : 0,
+    sha,
+    attempt: isId(raw.run_attempt) ? raw.run_attempt : undefined,
+    message,
+    workflow: typeof name === 'string' ? name : '',
+  };
+}
+
+function isId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function mainJson(memory: ReadonlyMap<string, MainState>): string {
+  return JSON.stringify(
+    Object.fromEntries(
+      [...memory].map(([repo, { red, notify }]) => [
+        repo,
+        { red: Object.fromEntries(red), notify },
+      ]),
+    ),
+  );
 }
 
 /**
  * Clé d'un run : son id, suivi de `:<tentative>` pour un Re-run (tentative ≥ 2). Un nouvel échec
  * du même run relancé donne donc une nouvelle alerte ; la première tentative garde l'id seul.
  */
-function runKey(run: FailedRun): string {
+function runKey(run: MainRun): string {
   return run.attempt !== undefined && run.attempt > 1
     ? `${String(run.id)}:${String(run.attempt)}`
     : String(run.id);

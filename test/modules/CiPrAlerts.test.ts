@@ -1,19 +1,27 @@
+import { MessageFlags, type ButtonInteraction, type Interaction } from 'discord.js';
 import { describe, expect, it } from 'vitest';
+import { Bot } from '../../src/core/Bot.js';
+import { parseAlertsCustomId } from '../../src/format/alerts.js';
 import { BotHealth } from '../../src/modules/BotHealth.js';
 import {
+  ARCHIVED,
   CiPrAlerts,
+  MAIN_KEY,
   MAX_PRS_PER_TICK,
   PRS_KEY,
   RUNS_KEY,
   type CiPrAlertsConfig,
 } from '../../src/modules/CiPrAlerts.js';
+import { DailyAlerts, DAY_KEY } from '../../src/services/DailyAlerts.js';
 import { InvalidChannelError } from '../../src/services/ChannelMessenger.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestStatus } from '../../src/services/PullRequestClient.js';
 import { FakeChannelMessenger } from '../doubles/FakeChannelMessenger.js';
+import { fakeButtonInteraction, FakeClient } from '../doubles/FakeClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
 import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
+import { FakeScheduler } from '../doubles/FakeScheduler.js';
 import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
 // Valeurs factices.
@@ -94,6 +102,14 @@ function setup(options: SetupOptions = {}) {
     pullRequests,
     github,
     channel,
+    daily: new DailyAlerts({
+      channel,
+      channelId: CHANNEL_ID,
+      state,
+      timezone: 'Europe/Paris',
+      logger,
+      now: () => new Date('2026-12-31T13:32:00Z'),
+    }),
     state,
     config: options.config ?? CONFIG,
     logger,
@@ -102,7 +118,27 @@ function setup(options: SetupOptions = {}) {
   return { alerts, github, pullRequests, channel, state, logger };
 }
 
-const texts = (channel: FakeChannelMessenger) => channel.sent.map((m) => m.text);
+/** Dernière version de l'encadré du jour. */
+function description(channel: FakeChannelMessenger): string {
+  const embeds = [...channel.posted, ...channel.edited].flatMap((m) => m.message.embed ?? []);
+  return embeds.at(-1)?.data.description ?? '';
+}
+
+/** Nombre d'alertes du jour, lu dans le décompte de l'encadré. */
+function total(channel: FakeChannelMessenger): number {
+  const count = description(channel).split('\n')[0] ?? '';
+  return [...count.matchAll(/\d+/g)].reduce((sum, [n]) => sum + Number(n), 0);
+}
+
+/** Ids de run et numéros de PR de la page 1, du plus ancien au plus récent. */
+const ids = (channel: FakeChannelMessenger) =>
+  [...description(channel).matchAll(/\/(?:runs|pull)\/(\d+)\)/g)].map((m) => m[1]).reverse();
+
+/** Encadrés postés, puis notifications (texte seul). */
+const embedsPosted = (channel: FakeChannelMessenger) =>
+  channel.posted.filter((m) => m.message.embed !== undefined);
+const notifications = (channel: FakeChannelMessenger) =>
+  channel.posted.flatMap((m) => m.message.content ?? []);
 
 describe('CiPrAlerts : configuration', () => {
   it('tâche planifiée chaque minute par défaut', () => {
@@ -121,6 +157,25 @@ describe('CiPrAlerts : configuration', () => {
     [{ channelId: 'salon', repos: [REPO] }, 'ALERTS_CHANNEL_ID'],
   ])('start() refuse une config invalide (%j)', async (config, code) => {
     await expect(setup({ config }).alerts.start()).rejects.toMatchObject({ code });
+  });
+
+  it('start() efface les alertes de la veille, avant toute connexion', async () => {
+    const veille = {
+      date: '2026-12-30',
+      dirty: false,
+      alerts: [],
+      messageId: '900000000000000001',
+    };
+    const state = new InMemoryStateStore({ [DAY_KEY]: JSON.stringify(veille) });
+    const { alerts, channel } = setup({ state, ready: false });
+    await alerts.start();
+    expect(JSON.parse(state.values.get(DAY_KEY) ?? '')).toEqual({
+      date: '2026-12-31',
+      alerts: [],
+      dirty: false,
+      archive: '900000000000000001',
+    });
+    expect([channel.posted, channel.edited]).toEqual([[], []]);
   });
 
   it('start() accepte une config valide', async () => {
@@ -144,7 +199,7 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
     await alerts.tick();
     expect(await alerts.channelIssue()).toBeUndefined();
     expect(channel.visibilityChecks).toEqual([CHANNEL_ID]);
-    expect(channel.sent).toHaveLength(2);
+    expect(total(channel)).toBe(2);
     expect(logger.byLevel('error')).toEqual([]);
   });
 
@@ -165,7 +220,7 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
       await env.alerts.tick();
       await env.alerts.tick();
       expect(await env.alerts.channelIssue()).toBe(issue);
-      expect(env.channel.sent).toEqual([]);
+      expect(env.channel.posted).toEqual([]);
       expect(env.github.paths).toEqual([]);
       expect(env.pullRequests.calls).toEqual([]);
       expect(env.state.values).toEqual(env.before);
@@ -183,7 +238,7 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
     expect(github.paths).toEqual([]);
     await alerts.events.ready?.();
     await alerts.tick();
-    expect(channel.sent).toHaveLength(2);
+    expect(total(channel)).toBe(2);
   });
 
   it('un passage pendant le contrôle attend son résultat', async () => {
@@ -200,7 +255,7 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
     answer(true);
     await Promise.all([ready, tick]);
     expect(github.paths).toEqual([]);
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
   });
 
   it('BotHealth.ready avant CiPrAlerts.ready : le DM signale quand même le salon public', async () => {
@@ -241,7 +296,7 @@ describe('CiPrAlerts : CI de main', () => {
     const { alerts, github, channel, state } = setup();
     github.runs.set(REPO, [run(10, 'failure')]);
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
     expect(JSON.parse(state.values.get(RUNS_KEY) ?? '{}')).toEqual({ [REPO]: ['10'] });
   });
 
@@ -251,11 +306,17 @@ describe('CiPrAlerts : CI de main', () => {
     github.runs.set(REPO, [run(11, 'failure'), run(10, 'success')]);
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
-    expect(channel.sent[0]?.channelId).toBe(CHANNEL_ID);
-    expect(channel.sent[0]?.text).toContain('**CI en échec sur `main`** · `octo-user/projet`');
-    expect(channel.sent[0]?.text).toContain('Commit `1111111` : commit 11');
-    expect(channel.sent[0]?.text).toContain('/actions/runs/11>');
+    expect(total(channel)).toBe(1);
+    expect(channel.posted.every((m) => m.channelId === CHANNEL_ID)).toBe(true);
+    expect(description(channel)).toBe(
+      [
+        '1 échec CI',
+        '',
+        '14:32 · 🔴 **CI en échec** · `projet`',
+        'CI · `1111111` commit 11 · [Voir le run](https://github.com/octo-user/projet/actions/runs/11)',
+      ].join('\n'),
+    );
+    expect(channel.sent).toEqual([]);
   });
 
   it('même run revu après un redémarrage : aucune nouvelle alerte', async () => {
@@ -264,12 +325,12 @@ describe('CiPrAlerts : CI de main', () => {
     await first.alerts.tick();
     first.github.runs.set(REPO, [run(11, 'failure')]);
     await first.alerts.tick();
-    expect(first.channel.sent).toHaveLength(1);
+    expect(total(first.channel)).toBe(1);
 
     const second = setup({ state });
     second.github.runs.set(REPO, [run(11, 'failure')]);
     await second.alerts.tick();
-    expect(second.channel.sent).toEqual([]);
+    expect(second.channel.posted).toEqual([]);
   });
 
   it('ignore les runs en cours, réussis, annulés ou mal formés', async () => {
@@ -284,15 +345,15 @@ describe('CiPrAlerts : CI de main', () => {
       { ...run(25, 'failure'), id: '25' },
     ]);
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
   });
 
-  it('plusieurs nouveaux échecs : un message chacun, du plus ancien au plus récent', async () => {
+  it('plusieurs nouveaux échecs : une alerte chacun, dans l’ordre', async () => {
     const { alerts, github, channel } = setup();
     await alerts.tick();
     github.runs.set(REPO, [run(31, 'timed_out'), run(30, 'failure')]);
     await alerts.tick();
-    expect(texts(channel).map((t) => /runs\/(\d+)>/.exec(t)?.[1])).toEqual(['30', '31']);
+    expect(ids(channel)).toEqual(['30', '31']);
   });
 
   it('runs indisponibles : journalise le code seulement, sans dépôt', async () => {
@@ -314,7 +375,7 @@ describe('CiPrAlerts : CI de main', () => {
     expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: 'salon-invalide' }]);
     channel.error = undefined;
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
   });
 });
 
@@ -326,13 +387,10 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
     await alerts.tick();
-    expect(texts(channel)).toEqual([
-      [
-        '**CI verte · aucun changement demandé sur GitHub** · `octo-user/projet` #7',
-        'PR 7',
-        '<https://github.com/octo-user/projet/pull/7>',
-      ].join('\n'),
-    ]);
+    expect(total(channel)).toBe(1);
+    expect(description(channel)).toContain(
+      '🟢 **CI verte** · `projet` #7\nPR 7 · [Voir la PR](https://github.com/octo-user/projet/pull/7)',
+    );
   });
 
   it.each([
@@ -346,7 +404,7 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7, fields));
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
   });
 
   it('nouveau commit, puis de nouveau verte : une nouvelle alerte', async () => {
@@ -357,14 +415,14 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     await alerts.tick();
     pullRequests.statuses.set(`${REPO}#7`, status(7, { headSha: SHA_2, ci: 'pending' }));
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
     pullRequests.statuses.set(`${REPO}#7`, status(7, { headSha: SHA_2 }));
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toHaveLength(2);
+    expect(total(channel)).toBe(2);
   });
 
-  it('même tête, verte puis changements demandés puis verte : pas de second message', async () => {
+  it('même tête, verte puis changements demandés puis verte : pas de seconde alerte', async () => {
     const { alerts, pullRequests, channel } = setup();
     await alerts.tick(); // premier passage sans PR : base vide
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
@@ -374,7 +432,7 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     await alerts.tick();
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
   });
 
   it('redémarrage : une PR déjà signalée ne l’est pas à nouveau', async () => {
@@ -388,8 +446,8 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     second.pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     second.pullRequests.statuses.set(`${REPO}#7`, status(7));
     await second.alerts.tick();
-    expect(first.channel.sent).toHaveLength(1);
-    expect(second.channel.sent).toEqual([]);
+    expect(total(first.channel)).toBe(1);
+    expect(second.channel.posted).toEqual([]);
   });
 
   it('ignore les brouillons et les dépôts hors ALERTS_REPOS, sans lire leur statut', async () => {
@@ -401,7 +459,7 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     };
     await alerts.tick();
     expect(pullRequests.calls.filter((c) => c.startsWith('status'))).toEqual([]);
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
   });
 
   it('oublie une PR fermée, sauf si la liste est incomplète', async () => {
@@ -435,7 +493,7 @@ describe('CiPrAlerts : PR à CI verte sans changement demandé', () => {
     await alerts.tick();
     expect(pullRequests.calls.filter((c) => c.startsWith('status'))).toHaveLength(MAX_PRS_PER_TICK);
     await alerts.tick();
-    expect(channel.sent).toHaveLength(count);
+    expect(total(channel)).toBe(count);
   });
 
   it('une seule recherche de PR par passage', async () => {
@@ -460,7 +518,7 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
     pullRequests.statuses.set(`${REPO}#2`, status(2, { ci: 'pending' }));
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
     expect(JSON.parse(state.values.get(PRS_KEY) ?? '{}')).toEqual({
       [`${REPO}#1`]: SHA_1,
       [`${REPO}#2`]: '-',
@@ -472,7 +530,7 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
     pullRequests.open = { pullRequests: [pr(1), pr(2), pr(3)], truncated: false };
     pullRequests.statuses.set(`${REPO}#3`, status(3));
     await alerts.tick();
-    expect(texts(channel).map((t) => /#(\d+)/.exec(t)?.[1])).toEqual(['2', '3']);
+    expect(ids(channel)).toEqual(['2', '3']);
   });
 
   it('PR non lues au premier passage (au-delà du plafond) : base prise à leur première lecture', async () => {
@@ -486,7 +544,7 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
     await alerts.tick();
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
   });
 
   it('dépôt de PR dont la casse diffère de ALERTS_REPOS : surveillé, une seule alerte', async () => {
@@ -497,8 +555,8 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
-    expect(channel.sent[0]?.text).toContain('`octo-user/projet` #7');
+    expect(total(channel)).toBe(1);
+    expect(description(channel)).toContain('`projet` #7');
   });
 
   it('Re-run en échec : nouvelle alerte pour la nouvelle tentative, une seule', async () => {
@@ -509,8 +567,8 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
     github.runs.set(REPO, [{ ...run(11, 'failure'), run_attempt: 2 }]);
     await alerts.tick();
     await alerts.tick();
-    expect(channel.sent).toHaveLength(2);
-    expect(channel.sent[1]?.text).toContain('/actions/runs/11>');
+    expect(total(channel)).toBe(2);
+    expect(ids(channel)).toEqual(['11', '11']);
   });
 
   it.each([undefined, '2', 1.5, -1, Number.MAX_SAFE_INTEGER + 1])(
@@ -522,19 +580,19 @@ describe('CiPrAlerts : base, Re-run, casse', () => {
       await alerts.tick();
       github.runs.set(REPO, [{ ...run(11, 'failure'), run_attempt: attempt }]);
       await alerts.tick();
-      expect(channel.sent).toHaveLength(1);
+      expect(total(channel)).toBe(1);
     },
   );
 });
 
 describe('CiPrAlerts : état conservé', () => {
-  it('liste des PR tronquée : l’état est gardé, et la PR revue ne donne pas de second message', async () => {
+  it('liste des PR tronquée : l’état est gardé, et la PR revue ne donne pas de seconde alerte', async () => {
     const { alerts, pullRequests, channel, state } = setup();
     await alerts.tick();
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
 
     // La PR n'apparaît pas dans une liste tronquée : son état reste.
     pullRequests.open = { pullRequests: [pr(8, { repo: 'octo-user/autre' })], truncated: true };
@@ -543,7 +601,7 @@ describe('CiPrAlerts : état conservé', () => {
 
     pullRequests.open = { pullRequests: [pr(7)], truncated: false };
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
   });
 
   it('une clé __proto__ dans state.json reste une donnée', async () => {
@@ -552,7 +610,7 @@ describe('CiPrAlerts : état conservé', () => {
     const { alerts, github, channel } = setup({ state });
     github.runs.set(REPO, [run(11, 'failure'), run(10, 'failure')]);
     await alerts.tick();
-    expect(channel.sent).toHaveLength(1);
+    expect(total(channel)).toBe(1);
 
     const written = JSON.parse(state.values.get(RUNS_KEY) ?? '{}') as Record<string, unknown>;
     expect(Object.prototype.hasOwnProperty.call(written, '__proto__')).toBe(true);
@@ -569,7 +627,7 @@ describe('CiPrAlerts : état non écrit', () => {
     return state;
   }
 
-  it('set() qui échoue toujours : une alerte par run et par tête au plus, une seule erreur', async () => {
+  it('set() qui échoue toujours : une alerte par run et par tête au plus, une seule erreur par clé', async () => {
     const { alerts, github, pullRequests, channel, logger } = setup({ state: failingState() });
     await alerts.tick();
     github.runs.set(REPO, [run(11, 'failure')]);
@@ -577,9 +635,10 @@ describe('CiPrAlerts : état non écrit', () => {
     pullRequests.statuses.set(`${REPO}#7`, status(7));
     for (let i = 0; i < 5; i++) await alerts.tick();
 
-    expect(channel.sent).toHaveLength(2);
+    expect(total(channel)).toBe(2);
     expect(logger.byLevel('error').map((e) => [e.message, e.context])).toEqual([
       ["échec de l'écriture de l'état des alertes", { code: 'EACCES' }],
+      ["échec de l'écriture des alertes du jour", { code: 'EACCES' }],
     ]);
     expect(JSON.stringify(logger.entries)).not.toContain('/chemin/factice');
   });
@@ -588,11 +647,11 @@ describe('CiPrAlerts : état non écrit', () => {
     const { alerts, github, channel } = setup({ state: failingState() });
     github.runs.set(REPO, [run(10, 'failure')]);
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
     github.runs.set(REPO, [run(11, 'failure'), run(10, 'failure')]);
     await alerts.tick();
     await alerts.tick();
-    expect(texts(channel).map((t) => /runs\/(\d+)>/.exec(t)?.[1])).toEqual(['11']);
+    expect(ids(channel)).toEqual(['11']);
   });
 
   it('écriture rétablie : l’erreur suivante est de nouveau journalisée', async () => {
@@ -609,10 +668,8 @@ describe('CiPrAlerts : état non écrit', () => {
     fail = true;
     github.runs.set(REPO, [run(12, 'failure'), run(11, 'failure')]);
     await alerts.tick();
-    expect(logger.byLevel('error').map((e) => e.context)).toEqual([
-      { code: 'ENOSPC' },
-      { code: 'ENOSPC' },
-    ]);
+    const errors = logger.byLevel('error').filter((e) => e.message.includes("l'état des alertes"));
+    expect(errors.map((e) => e.context)).toEqual([{ code: 'ENOSPC' }, { code: 'ENOSPC' }]);
   });
 });
 
@@ -644,6 +701,317 @@ describe('CiPrAlerts : passages', () => {
     const { alerts, github, channel } = setup({ state });
     github.runs.set(REPO, [run(11, 'failure')]);
     await alerts.tick();
-    expect(channel.sent).toEqual([]);
+    expect(channel.posted).toEqual([]);
+  });
+});
+
+describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
+  const OTHER = 'octo-user/autre';
+  const inWorkflow = (workflow: number, raw: ReturnType<typeof run>) => ({
+    ...raw,
+    workflow_id: workflow,
+  });
+
+  /** Module dont la base est prise ; `poll` : un passage avec ces runs, du plus récent au plus ancien. */
+  async function started(options: SetupOptions = {}) {
+    const env = setup(options);
+    await env.alerts.tick();
+    const poll = async (...runs: unknown[]) => {
+      env.github.runs.set(REPO, runs);
+      await env.alerts.tick();
+    };
+    return { ...env, poll };
+  }
+
+  it('rouge, vert, rouge : 2 notifications, avec le lien du même encadré', async () => {
+    const { channel, poll } = await started();
+    await poll(run(11, 'failure'));
+    await poll(run(12, 'success'), run(11, 'failure'));
+    expect(notifications(channel)).toHaveLength(1);
+    expect(description(channel)).toContain('1 échec CI · 1 CI rétablie');
+    expect(description(channel)).toContain(
+      '✅ **CI rétablie** · `projet`\nCI · `1111111` commit 12',
+    );
+    await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
+    await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
+    const url = `https://discord.com/channels/400000000000000004/${CHANNEL_ID}/900000000000000001`;
+    const text = `🔴 **CI en échec sur \`main\`** · \`projet\` · [Voir les alertes du jour](${url})`;
+    expect(notifications(channel)).toEqual([text, text]);
+    expect(embedsPosted(channel)).toHaveLength(1);
+    expect(ids(channel)).toEqual(['11', '12', '13']);
+  });
+
+  it('deux échecs sans vert : 1 notification, y compris après un run annulé ou un Re-run', async () => {
+    const { channel, poll } = await started();
+    await poll(run(11, 'failure'));
+    await poll(run(12, 'cancelled'), run(11, 'failure'));
+    await poll(run(13, 'failure'), run(12, 'cancelled'), run(11, 'failure'));
+    await poll({ ...run(13, 'failure'), run_attempt: 2 }, run(11, 'failure'));
+    expect(total(channel)).toBe(3);
+    expect(notifications(channel)).toHaveLength(1);
+  });
+
+  it('Re-run réussi du même run : retour au vert, puis une nouvelle notification', async () => {
+    const { channel, poll } = await started();
+    await poll(run(11, 'failure'));
+    await poll({ ...run(11, 'success'), run_attempt: 2 });
+    await poll(run(12, 'failure'), { ...run(11, 'success'), run_attempt: 2 });
+    expect(notifications(channel)).toHaveLength(2);
+  });
+
+  it('autre workflow : sa réussite ne rend pas main vert, son échec ne notifie pas', async () => {
+    const { channel, poll } = await started();
+    const red = inWorkflow(1, run(11, 'failure'));
+    await poll(red);
+    await poll(inWorkflow(2, run(12, 'success')), red);
+    expect(total(channel)).toBe(1);
+    await poll(inWorkflow(2, run(13, 'failure')), inWorkflow(2, run(12, 'success')), red);
+    expect(total(channel)).toBe(2);
+    expect(notifications(channel)).toHaveLength(1);
+  });
+
+  it('rouge puis vert entre deux passages : dans l’encadré, sans notification', async () => {
+    const { channel, poll } = await started();
+    await poll(run(12, 'success'), run(11, 'failure'));
+    await poll(run(12, 'success'), run(11, 'failure'));
+    expect(ids(channel)).toEqual(['11', '12']);
+    expect(notifications(channel)).toEqual([]);
+  });
+
+  it('déjà rouge au premier passage : ni alerte, ni notification pour l’échec suivant', async () => {
+    const { alerts, github, channel } = setup();
+    github.runs.set(REPO, [run(10, 'failure')]);
+    await alerts.tick();
+    github.runs.set(REPO, [run(11, 'failure'), run(10, 'failure')]);
+    await alerts.tick();
+    expect(total(channel)).toBe(1);
+    expect(notifications(channel)).toEqual([]);
+  });
+
+  it('chaque dépôt a son état', async () => {
+    const config = { channelId: CHANNEL_ID, repos: [REPO, OTHER] };
+    const { channel, github, poll } = await started({ config });
+    await poll(run(11, 'failure'));
+    github.runs.set(OTHER, [run(21, 'failure')]);
+    await poll(run(11, 'failure'));
+    expect(notifications(channel).map((t) => /`(projet|autre)`/.exec(t)?.[1])).toEqual([
+      'projet',
+      'autre',
+    ]);
+  });
+
+  it('redémarrage : main toujours rouge ne notifie pas à nouveau', async () => {
+    const state = new InMemoryStateStore();
+    await (await started({ state })).poll(run(11, 'failure'));
+    const second = await started({ state });
+    await second.poll(run(12, 'failure'), run(11, 'failure'));
+    expect(notifications(second.channel)).toEqual([]);
+    expect(second.channel.edited).toHaveLength(1);
+  });
+
+  it('notification refusée par Discord : retentée au passage suivant, une seule fois envoyée', async () => {
+    const { channel, logger, poll } = await started();
+    const post = channel.post.bind(channel);
+    channel.post = (id, message) =>
+      message.embed ? post(id, message) : Promise.reject(new InvalidChannelError());
+    await poll(run(11, 'failure'));
+    expect(notifications(channel)).toEqual([]);
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: 'salon-invalide' }]);
+    channel.post = post;
+    await poll(run(11, 'failure'));
+    await poll(run(11, 'failure'));
+    expect(notifications(channel)).toHaveLength(1);
+  });
+
+  it('première ligne de commit et nom de workflow très longs : coupés à 120 dans l’état', async () => {
+    const { state, poll } = await started();
+    await poll({
+      ...run(11, 'failure'),
+      name: 'w'.repeat(50_000),
+      head_commit: { message: `${'t'.repeat(50_000)}\n\ncorps` },
+    });
+    const stored = state.values.get(DAY_KEY) ?? '';
+    expect(JSON.parse(stored)).toMatchObject({
+      alerts: [{ title: `${'t'.repeat(119)}…`, workflow: `${'w'.repeat(119)}…` }],
+    });
+    expect(stored.length).toBeLessThan(600);
+  });
+
+  it('journal : ni titre, ni commit, ni workflow, ni dépôt ; des codes et des compteurs', async () => {
+    const { channel, logger, pullRequests, poll } = await started();
+    pullRequests.open = { pullRequests: [pr(7, { title: 'TITRE-SECRET' })], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    const secret = { name: 'WORKFLOW-SECRET', head_commit: { message: 'COMMIT-SECRET' } };
+    await poll({ ...run(11, 'failure'), ...secret });
+    channel.error = new InvalidChannelError();
+    await poll({ ...run(12, 'success'), ...secret });
+    expect(logger.entries.length).toBeGreaterThanOrEqual(5);
+    for (const { context } of logger.entries) {
+      expect(Object.keys(context ?? {}).every((key) => key === 'code')).toBe(true);
+    }
+    expect(JSON.stringify(logger.entries)).not.toMatch(/secret|octo-user/i);
+  });
+
+  it('PR à CI verte : modifie l’encadré, sans nouveau message', async () => {
+    const { channel, pullRequests, poll } = await started();
+    await poll(run(11, 'failure'));
+    const before = channel.posted.length;
+    pullRequests.open = { pullRequests: [pr(7)], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    await poll(run(11, 'failure'));
+    expect(channel.posted).toHaveLength(before);
+    expect(channel.edited).toHaveLength(1);
+    expect(description(channel)).toContain('1 échec CI · 1 CI verte');
+  });
+
+  it.each(['{', '[]', '{"octo-user/projet":{"red":{"x":1,"5":"y"},"notify":true}}'])(
+    'état de main abîmé (%s) : aucune notification inventée',
+    async (stored) => {
+      const state = new InMemoryStateStore({ [MAIN_KEY]: stored, [RUNS_KEY]: `{"${REPO}":[]}` });
+      const { channel } = await started({ state });
+      expect(channel.posted).toEqual([]);
+    },
+  );
+});
+
+describe('CiPrAlerts : boutons (#87)', () => {
+  const OWNER_ID = '100000000000000001';
+  const MESSAGE_ID = '900000000000000001';
+  const NO_MENTION = { parse: [] };
+
+  /** Bot complet avec 6 alertes du jour : le clic passe par le contrôle du propriétaire. */
+  async function withSixAlerts() {
+    const state = new InMemoryStateStore({ [RUNS_KEY]: `{"${REPO}":[]}`, [PRS_KEY]: '{}' });
+    const env = setup({ state });
+    env.github.runs.set(
+      REPO,
+      Array.from({ length: 6 }, (_, i) => run(16 - i, 'failure')),
+    );
+    await env.alerts.tick();
+    return { ...env, ...(await connect(env)) };
+  }
+
+  async function connect(env: ReturnType<typeof setup>) {
+    const client = new FakeClient();
+    const bot = new Bot({
+      client,
+      scheduler: new FakeScheduler(),
+      logger: env.logger,
+      token: 'fake-discord-token',
+      ownerUserId: OWNER_ID,
+    });
+    bot.register(env.alerts);
+    await bot.start();
+    const click = async (customId: string, userId = OWNER_ID, messageId = MESSAGE_ID) => {
+      const interaction = Object.assign(fakeButtonInteraction({ customId, userId }), {
+        message: { id: messageId },
+      });
+      client.emitInteraction(interaction as unknown as Interaction);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return interaction;
+    };
+    return { click };
+  }
+
+  it('le propriétaire change de page ; rien d’autre ne change', async () => {
+    const { channel, state, click } = await withSixAlerts();
+    const before = new Map(state.values);
+    const posted = channel.posted.length;
+    const interaction = await click('ci-alerts:2026-12-31:2');
+    expect(interaction.deferred).toBe(true);
+    expect(interaction.followUps).toEqual([]);
+    expect(channel.edited).toHaveLength(1);
+    expect(channel.edited[0]?.messageId).toBe(MESSAGE_ID);
+    expect(ids(channel)).toEqual(['11']);
+    expect(channel.posted).toHaveLength(posted);
+    expect(state.values).toEqual(before);
+  });
+
+  it('un autre utilisateur est refusé, la page ne change pas', async () => {
+    const { channel, click } = await withSixAlerts();
+    const interaction = await click('ci-alerts:2026-12-31:2', '100000000000000002');
+    expect(interaction.replies.map((r) => r.content)).toEqual(['Réservé au propriétaire du bot.']);
+    expect(channel.edited).toEqual([]);
+  });
+
+  it.each([
+    'ci-alerts:',
+    'ci-alerts:2026-12-31',
+    'ci-alerts:2026-12-31:0',
+    'ci-alerts:2026-12-31:41',
+    'ci-alerts:2026-12-31:2:x',
+    'ci-alerts:2026-12-31:2\n',
+    'ci-alerts:2026-12-31: 2',
+    'ci-alerts:26-12-31:2',
+  ])(
+    'customId refusé (%j) : échec générique, rien n’est modifié ni recopié au journal',
+    async (customId) => {
+      const { channel, logger, click } = await withSixAlerts();
+      const interaction = await click(customId);
+      expect(interaction.deferred).toBe(true);
+      expect(interaction.followUps.map((r) => r.content)).toEqual(["L'action a échoué."]);
+      expect(channel.edited).toEqual([]);
+      expect(logger.byLevel('error').map((e) => e.context)).toEqual([
+        { module: 'ci-pr-alerts', code: 'bouton-invalide' },
+      ]);
+    },
+  );
+
+  it('ancien encadré : « Ce récap est archivé. », en éphémère, sans mention', async () => {
+    const { channel, click } = await withSixAlerts();
+    for (const interaction of [
+      await click('ci-alerts:2026-12-30:2'),
+      await click('ci-alerts:2026-12-31:2', OWNER_ID, '900000000000000009'),
+    ]) {
+      expect(interaction.followUps).toEqual([
+        { content: ARCHIVED, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTION },
+      ]);
+    }
+    expect(channel.edited).toEqual([]);
+  });
+
+  it('date impossible (2026-13-45) : bien formée, donc « Ce récap est archivé. »', async () => {
+    const customId = 'ci-alerts:2026-13-45:1';
+    expect(parseAlertsCustomId(customId)).toEqual({ date: '2026-13-45', page: 1 });
+    const { channel, logger, click } = await withSixAlerts();
+    const interaction = await click(customId);
+    expect(interaction.followUps.map((r) => r.content)).toEqual(['Ce récap est archivé.']);
+    expect(channel.edited).toEqual([]);
+    expect(logger.byLevel('error')).toEqual([]);
+  });
+
+  it('après un redémarrage, les boutons de l’encadré du jour marchent', async () => {
+    const { state } = await withSixAlerts();
+    const second = setup({ state });
+    const { click } = await connect(second);
+    const interaction = await click('ci-alerts:2026-12-31:2');
+    expect(interaction.followUps).toEqual([]);
+    expect(second.channel.edited).toHaveLength(1);
+    expect(ids(second.channel)).toEqual(['11']);
+  });
+
+  it('deferUpdate passe avant toute lecture de l’état', async () => {
+    const { state } = await withSixAlerts();
+    const second = setup({ state });
+    const { click } = await connect(second);
+    const order: string[] = [];
+    const edit = second.channel.edit.bind(second.channel);
+    second.channel.edit = (...args) => {
+      order.push('edit');
+      return edit(...args);
+    };
+    const interaction = fakeButtonInteraction({ customId: 'x', userId: OWNER_ID });
+    interaction.deferUpdate = () => {
+      order.push('defer');
+      return Promise.resolve();
+    };
+    await second.alerts.buttons.handle(
+      Object.assign(interaction, {
+        customId: 'ci-alerts:2026-12-31:2',
+        message: { id: MESSAGE_ID },
+      }) as unknown as ButtonInteraction,
+    );
+    await click('ci-alerts:2026-12-31:1');
+    expect(order).toEqual(['defer', 'edit', 'edit']);
   });
 });

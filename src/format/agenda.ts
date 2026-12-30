@@ -77,7 +77,8 @@ function place(location: string | undefined): string {
   return location === undefined ? '' : ` · ${escapeMarkdown(location)}`;
 }
 
-function clock(instant: number, tz: string): string {
+/** `HH:MM` de l'instant dans le fuseau. */
+export function clock(instant: number, tz: string): string {
   const parts = partsIn(new Date(instant), tz);
   return `${parts.hour}:${parts.minute}`;
 }

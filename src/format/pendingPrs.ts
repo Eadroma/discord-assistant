@@ -21,7 +21,7 @@ const MAX_TITLE = 80;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 /** Lien affiché : github.com en https, sans caractère qui sortirait du lien Markdown. */
-const SAFE_URL = /^https:\/\/github\.com\/(?!.*\.\.)[A-Za-z0-9_.\-/]+$/;
+export const SAFE_URL = /^https:\/\/github\.com\/(?!.*\.\.)[A-Za-z0-9_.\-/]+$/;
 
 const CI_LABEL: Readonly<Record<CiState, string>> = {
   success: 'CI verte',
