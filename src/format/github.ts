@@ -45,8 +45,10 @@ export type MergedPullRequest = Pick<
 
 /** PR fusionnées depuis le dernier récap, de la plus ancienne à la plus récente. */
 export interface MergedWindow {
-  /** Début de la fenêtre : une fusion antérieure était dans le récap précédent. */
+  /** Fenêtre `[since, until[` : une fusion antérieure était dans le récap précédent… */
   readonly since: Date;
+  /** … et une fusion postérieure sera dans le suivant. */
+  readonly until: Date;
   readonly pullRequests: readonly MergedPullRequest[];
   /** GitHub n'a pas renvoyé toutes les PR : le récap le dit. */
   readonly truncated?: boolean;
@@ -65,8 +67,8 @@ export function formatGitHubUnavailable(code: string): string {
  *
  * `merged` ajoute en tête de chaque dépôt la phrase « ## Changelog » de ses PR et remplace leurs
  * lignes d'événement ; seuls les commits hors de toute PR gardent leur titre. `undefined` (lecture
- * des PR en échec) : récap des commits seul. La ligne de résumé compte commits et PR dans `events`,
- * et les dépôts affichés.
+ * des PR en échec) : récap des commits seul. La ligne de résumé compte les commits de `events`,
+ * les PR et les dépôts affichés.
  */
 export function formatGitHubRecapEmbed(
   events: readonly GitHubEvent[],
@@ -78,8 +80,8 @@ export function formatGitHubRecapEmbed(
   const changelogs = changelogsByRepo(merged?.pullRequests ?? []);
 
   const byRepo = new Map<string, GitHubEvent[]>();
-  for (const event of events) {
-    if (merged !== undefined && isMerge(event) && event.createdAt < merged.since) continue;
+  const told = merged === undefined ? events : withoutOtherWindows(events, merged);
+  for (const event of told) {
     byRepo.set(event.repo, [...(byRepo.get(event.repo) ?? []), event]);
   }
   const repoFields = [...new Set([...byRepo.keys(), ...changelogs.keys()])]
@@ -101,7 +103,7 @@ export function formatGitHubRecapEmbed(
   // Jamais d'embed réduit à son titre.
   if (fields.length === 0) return undefined;
   return {
-    content: summary(events, repoFields.length, issues.length, others, changelogs),
+    content: summary(told, repoFields.length, issues.length, others, changelogs),
     embed: { title: TITLE, color: RECAP_COLOR, fields },
   };
 }
@@ -173,9 +175,12 @@ function summary(
     (sum, e) => sum + (e.kind === 'push' ? (e.commits?.count ?? 0) : 0),
     0,
   );
-  const merges = events.filter(isMerge);
-  const merged = merges.length;
-  const quiet = merges.filter((e) => changelogs.get(e.repo)?.quiet.has(e.number)).length;
+  // Les PR du champ de chaque dépôt : celles de la fenêtre, et les lignes « PR fusionnée ».
+  const told = [...changelogs.values()];
+  const merged =
+    told.reduce((sum, c) => sum + c.numbers.size, 0) +
+    events.filter(isMerge).filter((e) => !changelogs.get(e.repo)?.numbers.has(e.number)).length;
+  const quiet = told.reduce((sum, c) => sum + c.quiet.size, 0);
   const counts = [
     ...(commits > 0 ? [plural(commits, 'commit', 'commits')] : []),
     ...(merged > 0 ? [plural(merged, 'PR fusionnée', 'PR fusionnées')] : []),
@@ -195,6 +200,21 @@ function summary(
       : []),
   ];
   return `Récap GitHub : ${parts.join(' · ')}`;
+}
+
+/** Sans les PR fusionnées hors de la fenêtre : un autre récap les raconte. */
+function withoutOtherWindows(
+  events: readonly GitHubEvent[],
+  { since, until }: MergedWindow,
+): GitHubEvent[] {
+  const key = (e: PullRequestEvent): string => `${e.repo}#${String(e.number)}`;
+  const elsewhere = new Set(
+    events
+      .filter(isMerge)
+      .filter((e) => e.createdAt < since || e.createdAt >= until)
+      .map(key),
+  );
+  return events.filter((e) => e.kind !== 'pull_request' || !elsewhere.has(key(e)));
 }
 
 /** PR fusionnées d'un dépôt depuis le dernier récap, prêtes à afficher. */
@@ -237,16 +257,16 @@ function changelogField(
   list: readonly GitHubEvent[],
   { lines, numbers, quiet }: RepoChangelog,
 ): EmbedField {
-  const onlyQuiet = lines.length === 0;
-  const quietLines = onlyQuiet
-    ? [`Aucun changement visible (${String(quiet.size)} PR)`]
-    : quiet.size > 0
-      ? [`+ ${String(quiet.size)} ${QUIET}`]
-      : [];
+  const quietLines =
+    lines.length === 0
+      ? [`Aucun changement visible (${String(quiet.size)} PR)`]
+      : quiet.size > 0
+        ? [`+ ${String(quiet.size)} PR ${QUIET}`]
+        : [];
   const others = activityLines(
     list.filter((e) => e.kind !== 'pull_request' || !numbers.has(e.number)),
   );
-  const commits = pushLines(list.filter(isPush), true);
+  const pushes = list.filter(isPush);
   const compose = (prs: number, rest: number, commitLines: readonly string[]): string =>
     [
       ...lines.slice(0, prs),
@@ -257,10 +277,10 @@ function changelogField(
       ...commitLines,
     ].join('\n');
 
-  // D'abord avec les titres de commit et au moins une phrase, sinon « N commits » seul.
+  // D'abord avec les titres de commit et au moins une phrase, sinon les comptes seuls.
   for (const [commitLines, least] of [
-    [onlyQuiet ? commits.slice(0, 1) : commits, Math.min(1, lines.length)],
-    [commits.slice(0, 1), 0],
+    [pushLines(pushes, true), Math.min(1, lines.length)],
+    [pushLines(pushes, true, false), 0],
   ] as const) {
     for (let prs = lines.length; prs >= least; prs--) {
       for (let rest = others.length; rest >= 0; rest--) {
@@ -300,7 +320,7 @@ function isPush(event: GitHubEvent): event is PushEvent {
   return event.kind === 'push';
 }
 
-function isMerge(event: GitHubEvent): event is PullRequestEvent {
+export function isMerge(event: GitHubEvent): event is PullRequestEvent {
   return event.kind === 'pull_request' && event.action === 'merged';
 }
 
@@ -336,17 +356,29 @@ function starsAndForks(others: OthersActivity | undefined): string[] {
 }
 
 /**
- * « N commits », puis les titres : tous, ou seulement ceux des commits hors de toute PR
- * (`outsidePrOnly`, si GitHub a pu le dire).
+ * « N commits », puis les titres : tous, ou avec `outsidePrOnly` ceux des commits hors de toute PR
+ * (si GitHub a pu le dire), avec leur nombre et celui des commits d'une PR encore ouverte.
  */
-function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean): string[] {
+function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean, titles = true): string[] {
   if (pushes.length === 0) return [];
   const detailed = pushes.filter((p) => p.commits !== undefined);
   const commits = detailed.reduce((sum, p) => sum + (p.commits?.count ?? 0), 0);
   const undetailed = pushes.length - detailed.length;
 
   const parts: string[] = [];
-  if (detailed.length > 0) parts.push(plural(commits, 'commit', 'commits'));
+  const sorted = outsidePrOnly ? detailed.map((p) => p.commits?.pullRequests) : [];
+  const outside = sorted.reduce<number | undefined>(
+    (sum, p) =>
+      sum === undefined || p?.outsideCount === undefined ? undefined : sum + p.outsideCount,
+    0,
+  );
+  if (detailed.length > 0) {
+    parts.push(plural(commits, 'commit', 'commits'));
+    // Une partie seulement est hors PR ; rien si le nombre n'est pas sûr.
+    if (outside !== undefined && outside > 0 && outside < commits) {
+      parts.push(`dont ${String(outside)} hors PR`);
+    }
+  }
   if (undetailed > 0) {
     const branches = [
       ...new Set(pushes.filter((p) => p.commits === undefined).map((p) => p.branch)),
@@ -356,12 +388,22 @@ function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean): string
   }
 
   const messages = detailed
-    .flatMap((p) => (outsidePrOnly ? p.commits?.outsidePr : undefined) ?? p.commits?.messages ?? [])
+    .flatMap(
+      (p) =>
+        (outsidePrOnly ? p.commits?.pullRequests?.outside : undefined) ?? p.commits?.messages ?? [],
+    )
     .filter((m) => m.trim() !== '')
     .slice(0, MESSAGES_SHOWN);
+  // Par SHA : un commit poussé sur deux branches ne compte qu'une fois.
+  const open = new Set(sorted.flatMap((p) => p?.open ?? [])).size;
   return [
     `- ${parts.join(', ')}`,
-    ...messages.map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),
+    ...(titles ? messages : []).map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),
+    ...(open > 0
+      ? [
+          `  - ${plural(open, 'commit sur une PR encore ouverte', 'commits sur des PR encore ouvertes')}`,
+        ]
+      : []),
   ];
 }
 

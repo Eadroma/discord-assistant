@@ -4,6 +4,7 @@ import type { Module, ScheduledTask } from '../core/Module.js';
 import {
   formatGitHubRecapEmbed,
   formatGitHubUnavailable,
+  isMerge,
   NO_GITHUB_ACTIVITY,
   type MergedWindow,
   type RecapMessage,
@@ -42,6 +43,11 @@ export interface GitHubRecapDeps {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Fenêtre des changelogs, au plus : après une longue panne, le récap reste lisible. */
 const MAX_WINDOW_MS = 7 * DAY_MS;
+/**
+ * Retard possible de l'index de recherche de GitHub : la fenêtre s'arrête avant le récap, et une PR
+ * fusionnée juste avant lui attend le suivant.
+ */
+export const SEARCH_LAG_MS = 10 * 60 * 1000;
 /** Date ISO de la fin de la fenêtre du dernier récap envoyé ; rien d'autre. */
 export const LAST_SENT_KEY = 'githubRecap:lastSentAt';
 
@@ -77,13 +83,21 @@ export class GitHubRecap implements Module {
     let message: RecapMessage | undefined;
     let merged: MergedWindow | undefined;
     try {
-      const [events, others, prs] = await Promise.all([
-        this.github.listEventsSince(since),
+      // Les fusions des 10 min écartées du récap précédent, au cas où la recherche ne les a pas.
+      const from = this.changelog === undefined ? since : new Date(since.getTime() - SEARCH_LAG_MS);
+      const [found, others, prs] = await Promise.all([
+        this.github.listEventsSince(from),
         this.othersSince(since),
         this.mergedSinceLastRecap(now),
       ]);
       merged = prs;
-      message = formatGitHubRecapEmbed(events, others, merged);
+      const events = found.filter((e) => e.createdAt >= since);
+      const late = found.filter((e) => e.createdAt < since && isMerge(e));
+      message = formatGitHubRecapEmbed(
+        merged === undefined ? events : [...events, ...late],
+        others,
+        merged,
+      );
       this.logger.info('récap GitHub prêt', { events: events.length });
       await this.count(events, others, now);
     } catch (error) {
@@ -95,7 +109,7 @@ export class GitHubRecap implements Module {
     }
     if (message === undefined) {
       await this.messenger.send(NO_GITHUB_ACTIVITY);
-      await this.markSent(now, merged);
+      await this.markSent(merged);
       return;
     }
     try {
@@ -106,7 +120,7 @@ export class GitHubRecap implements Module {
       await this.messenger.send(formatGitHubUnavailable('embed'));
       return;
     }
-    await this.markSent(now, merged);
+    await this.markSent(merged);
   }
 
   /**
@@ -153,9 +167,10 @@ export class GitHubRecap implements Module {
    */
   private async mergedSinceLastRecap(now: Date): Promise<MergedWindow | undefined> {
     if (this.changelog === undefined) return undefined;
-    const since = await this.windowStart(now, this.changelog.state);
+    const until = new Date(now.getTime() - SEARCH_LAG_MS);
+    const since = await this.windowStart(now, until, this.changelog.state);
     // Une recherche par jour couvert : chacune lit 100 PR au plus.
-    const span = now.getTime() - since.getTime();
+    const span = until.getTime() - since.getTime();
     const days = Math.max(1, Math.round(span / DAY_MS));
     const bound = (i: number): Date => new Date(since.getTime() + Math.round((span * i) / days));
     const found: ClosedPullRequest[] = [];
@@ -165,9 +180,7 @@ export class GitHubRecap implements Module {
         const result = await this.changelog.pullRequests.listPullRequestsClosedBetween(
           bound(i),
           bound(i + 1),
-          {
-            details: false,
-          },
+          { details: false },
         );
         found.push(...result.pullRequests);
         truncated ||= result.truncated;
@@ -179,6 +192,7 @@ export class GitHubRecap implements Module {
     }
     return {
       since,
+      until,
       truncated,
       pullRequests: found
         .filter((pr) => pr.merged)
@@ -186,26 +200,26 @@ export class GitHubRecap implements Module {
     };
   }
 
-  /** Date du dernier récap envoyé, 7 jours au plus ; 24 h sans date utilisable. */
-  private async windowStart(now: Date, state: StateStore): Promise<Date> {
-    let last = Number.NaN;
+  /** Fin de la fenêtre du dernier récap envoyé, 7 jours au plus ; 24 h sans date utilisable. */
+  private async windowStart(now: Date, until: Date, state: StateStore): Promise<Date> {
+    let last: Date | undefined;
     try {
-      last = Date.parse((await state.get(LAST_SENT_KEY)) ?? '');
+      last = isoDate(await state.get(LAST_SENT_KEY));
     } catch (error) {
       this.logger.warn('date du dernier récap illisible', { code: errorCode(error) ?? 'erreur' });
     }
-    if (Number.isNaN(last) || last >= now.getTime()) return new Date(now.getTime() - DAY_MS);
-    return new Date(Math.max(last, now.getTime() - MAX_WINDOW_MS));
+    if (last === undefined || last >= until) return new Date(now.getTime() - DAY_MS);
+    return new Date(Math.max(last.getTime(), now.getTime() - MAX_WINDOW_MS));
   }
 
   /**
    * Après un envoi réussi : la prochaine fenêtre commence où celle-ci s'arrête. Sans effet si les PR
    * n'ont pas pu être lues : le récap suivant les reprend.
    */
-  private async markSent(now: Date, merged: MergedWindow | undefined): Promise<void> {
+  private async markSent(merged: MergedWindow | undefined): Promise<void> {
     if (this.changelog === undefined || merged === undefined) return;
     try {
-      await this.changelog.state.set(LAST_SENT_KEY, now.toISOString());
+      await this.changelog.state.set(LAST_SENT_KEY, merged.until.toISOString());
     } catch (error) {
       this.logger.warn('date du récap non enregistrée', { code: errorCode(error) ?? 'erreur' });
     }
@@ -222,4 +236,10 @@ export class GitHubRecap implements Module {
       return undefined;
     }
   }
+}
+
+/** Date écrite par `toISOString()`, et rien d'autre : `Date.parse` accepte aussi « 5 » ou « 2026 ». */
+function isoDate(value: string | undefined): Date | undefined {
+  const date = new Date(value ?? '');
+  return !Number.isNaN(date.getTime()) && date.toISOString() === value ? date : undefined;
 }
