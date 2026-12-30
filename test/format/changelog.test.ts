@@ -31,6 +31,9 @@ describe('extractChangelog : même règle que changelog-check.sh', () => {
     ['autres sections seulement', '## Quoi\nUn correctif.\n\n## Tests\nVerts.'],
     ['autre niveau de titre', '### Changelog\nUn correctif.'],
     ['titre qui commence pareil', '## Changelog technique\nUn correctif.'],
+    ['titre dans un bloc de code (4 espaces)', '    ## Changelog\nUn correctif.'],
+    ['espace insécable après le titre', '## Changelog\u00a0\nUn correctif.'],
+    ['deux \\r après le titre', '## Changelog\r\r\nUn correctif.'],
     ['section entière en commentaire', '<!--\n## Changelog\nUn correctif.\n-->'],
     ['rien après le titre', '## Changelog'],
     ['lignes vides', '## Changelog\n\n  \n\t\n## Tests\nVerts.'],
@@ -71,6 +74,11 @@ describe('extractChangelog : même règle que changelog-check.sh', () => {
     ],
     ['sous-titre gardé', '## Changelog\n### Bot\nLe bot répond.', '### Bot\nLe bot répond.'],
     ['espaces autour du titre', '##   Changelog  \nLe bot répond.', 'Le bot répond.'],
+    ['titre en minuscules', '## changelog\nLe bot répond.', 'Le bot répond.'],
+    ['titre en majuscules, CRLF', '## CHANGELOG \r\nLe bot répond.\r\n', 'Le bot répond.'],
+    ['espaces avant et après le titre', '  ## Changelog  \nLe bot répond.', 'Le bot répond.'],
+    ['titre suivant décalé', '## Changelog\nUn.\n   ## Tests\nVerts.', 'Un.'],
+    ['« ## » en bloc de code gardé', '## Changelog\nUn.\n    ## x', 'Un.\n## x'],
     ['deuxième section ignorée', '## Changelog\nUn.\n## Changelog\nDeux.', 'Un.'],
   ])('remplie : %s', (_name, body, expected) => {
     expectChangelog(body, expected);

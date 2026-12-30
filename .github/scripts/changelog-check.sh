@@ -5,7 +5,10 @@ set -euo pipefail
 export LC_ALL=C.UTF-8 # la longueur se compte en caractères, pas en octets
 
 readonly MAX=300
-readonly HELP='1 ou 2 phrases pour le propriétaire sur ce qui change à l’usage, ou « Aucun changement visible. »'
+readonly HELP="1 ou 2 phrases pour le propriétaire sur ce qui change à l’usage, ou « Aucun changement visible. »"
+# Titre de niveau 2 : 3 espaces au plus devant, comme en Markdown (à 4, c'est un bloc de code).
+readonly HEADING='^ {0,3}## '
+readonly CHANGELOG=$HEADING$'[ \t]*changelog[ \t]*$' # comparé à la ligne en minuscules
 
 fail() {
   echo "::error title=Changelog::$1"
@@ -38,9 +41,9 @@ while IFS= read -r line || [[ -n $line ]]; do
     fi
   done
 
-  if [[ $line =~ ^'## ' ]]; then
+  if [[ $line =~ $HEADING ]]; then
     $in_section && break
-    if [[ $line =~ ^'## '[[:space:]]*Changelog[[:space:]]*$ ]]; then
+    if [[ ${line,,} =~ $CHANGELOG ]]; then
       found=true
       in_section=true
     fi
@@ -56,7 +59,7 @@ while IFS= read -r line || [[ -n $line ]]; do
   fi
 done <<<"${BODY:-}"
 
-$found || fail "Section « ## Changelog » absente. Ajoutez-la à la description de la PR : $HELP"
+$found || fail "Section « ## Changelog » absente. Dans la description de la PR, écrivez exactement « ## Changelog » seul sur une ligne, puis $HELP"
 [[ $text =~ [[:alnum:]] ]] || fail "Section « ## Changelog » vide. Écrivez-y $HELP"
 ((${#text} <= MAX)) || fail "Section « ## Changelog » trop longue : ${#text} caractères, $MAX au plus. Gardez $HELP"
 

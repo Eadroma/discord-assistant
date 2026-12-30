@@ -48,6 +48,8 @@ describe('changelog-check.sh', () => {
     ['autres sections seulement', '## Quoi\nUn correctif.\n\n## Tests\nVerts.'],
     ['autre niveau de titre', '### Changelog\nUn correctif.'],
     ['titre qui commence pareil', '## Changelog technique\nUn correctif.'],
+    ['titre dans un bloc de code (4 espaces)', '    ## Changelog\nUn correctif.'],
+    ['espace insécable après le titre', '## Changelog\u00a0\nUn correctif.'],
     ['section entière en commentaire', '<!--\n## Changelog\nUn correctif.\n-->'],
   ])('échoue sans section : %s', (_name, body) => {
     expectFailure(body, ABSENT);
@@ -83,6 +85,23 @@ describe('changelog-check.sh', () => {
     ['« <!-- » cité avant la section', '## Quoi\nGère `<!--`.\n\n## Changelog\nLe bot répond.'],
   ])('accepte une section remplie : %s', (_name, body) => {
     expectSuccess(body);
+  });
+
+  it.each(['## changelog', '## CHANGELOG', '  ## Changelog  ', '   ##  ChangeLog\t'])(
+    'accepte le titre %j',
+    (title) => {
+      expectSuccess(`## Quoi\nX\n\n${title}\nLe bot répond.`);
+      expectFailure(`${title}\n\n  ## Tests\nVerts.`, EMPTY);
+    },
+  );
+
+  it('sans section, dit quoi écrire exactement', () => {
+    expectFailure('## Changelogs\nX', 'écrivez exactement « ## Changelog » seul sur une ligne');
+  });
+
+  // Seul le titre dépend du retrait des \r : ailleurs, ils partent avec les espaces de fin de ligne.
+  it('retire le \\r final des lignes (corps en CRLF)', () => {
+    expectSuccess('## Changelog\r\nLe bot répond.');
   });
 
   it.each([
