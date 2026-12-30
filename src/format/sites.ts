@@ -12,17 +12,42 @@ const DAY = 24 * HOUR;
 
 /** DM « en panne » : nom, hôte, heure du premier échec dans `timezone`. */
 export function formatSiteDown(site: SiteLabel, since: Date, timezone: string): string {
-  const when = new Intl.DateTimeFormat('fr-FR', {
-    timeZone: timezone,
-    dateStyle: 'short',
-    timeStyle: 'short',
-  }).format(since);
-  return `**Site en panne** : ${label(site)}\nPremier échec : ${when}`;
+  return `**Site en panne** : ${label(site)}\nPremier échec : ${formatWhen(since, timezone)}`;
 }
 
 /** DM « rétabli » : nom, hôte, durée de la panne depuis le premier échec. */
 export function formatSiteRecovered(site: SiteLabel, downForMs: number): string {
   return `**Site rétabli** : ${label(site)}\nDurée de la panne : ${formatDuration(downForMs)}`;
+}
+
+/** DM « liste illisible » : `code` a passé `errorCode` ; `known` = sites de la dernière liste connue. */
+export function formatListDown(outage: {
+  readonly failures: number;
+  readonly code: string;
+  readonly since: Date;
+  readonly timezone: string;
+  readonly known: number;
+}): string {
+  return [
+    `**Liste des sites illisible** : ${String(outage.failures)} contrôles de suite en échec (\`${outage.code}\`)`,
+    `Premier échec : ${formatWhen(outage.since, outage.timezone)}`,
+    outage.known > 0
+      ? 'Les sites de la dernière liste connue restent surveillés.'
+      : "Aucune liste connue : aucun site n'est surveillé.",
+  ].join('\n');
+}
+
+/** DM « liste rétablie », avec la durée depuis le premier échec. */
+export function formatListRecovered(downForMs: number): string {
+  return `**Liste des sites rétablie**\nDurée de la coupure : ${formatDuration(downForMs)}`;
+}
+
+function formatWhen(date: Date, timezone: string): string {
+  return new Intl.DateTimeFormat('fr-FR', {
+    timeZone: timezone,
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(date);
 }
 
 /** Durée lisible : `moins d'une minute`, `12 min`, `1 h 05 min`, `2 j 3 h`. */

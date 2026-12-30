@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -85,16 +85,101 @@ describe('JsonFileStateStore', () => {
     expect(await s.get('autre')).toBe('x');
   });
 
-  it('rejette une écriture impossible sans bloquer les suivantes', async () => {
-    // Le dossier d'état est un fichier : mkdir échoue.
-    const blocker = join(root, 'fichier');
-    await writeFile(blocker, '');
-    const { store: broken } = store(blocker);
-    await expect(broken.set(KEY, ID)).rejects.toThrow();
-    await rm(blocker);
-    await broken.set(KEY, ID);
-    expect(await broken.get(KEY)).toBe(ID);
+  describe('écriture impossible (STATE_DIR est un fichier)', () => {
+    async function blocked() {
+      const dir = join(root, 'fichier');
+      await writeFile(dir, '');
+      return { dir, ...store(dir) };
+    }
+
+    it('garde l’état en mémoire : get, keys et delete le voient ; une seule erreur au journal', async () => {
+      const { store: s, logger } = await blocked();
+      await s.set(KEY, ID);
+      await s.set('weekly:a', '1');
+      await s.set('weekly:b', '2');
+      await s.delete('weekly:a');
+      expect(await s.get(KEY)).toBe(ID);
+      expect(await s.get('weekly:a')).toBeUndefined();
+      expect(await s.keys('weekly:')).toEqual(['weekly:b']);
+      expect(s.issue()).toMatch(/^E[A-Z]+$/);
+      expect(logger.byLevel('error').map((e) => e.context)).toEqual([{ code: s.issue() }]);
+      expect(JSON.stringify(logger.entries)).not.toContain(root);
+    });
+
+    it('écrit tout ce qui était en attente dès que le dossier redevient inscriptible', async () => {
+      const { dir, store: s, logger } = await blocked();
+      await s.set(KEY, ID);
+      await s.set('supprimee', 'x');
+      await s.delete('supprimee');
+      await rm(dir);
+      await s.set('autre', 'y');
+      expect(s.issue()).toBeUndefined();
+      expect(JSON.parse(await readFile(join(dir, STATE_FILE), 'utf8'))).toEqual({
+        [KEY]: ID,
+        autre: 'y',
+      });
+      expect(logger.byLevel('info')).toHaveLength(1);
+    });
+
+    it('checkWritable le détecte avant toute écriture, sans rejeter', async () => {
+      const { store: s } = await blocked();
+      expect(s.issue()).toBeUndefined();
+      await s.checkWritable();
+      expect(s.issue()).toMatch(/^E[A-Z]+$/);
+      // Le fichier d'état est illisible lui aussi : vide, pas une erreur pour le module.
+      expect(await s.get(KEY)).toBeUndefined();
+    });
   });
+
+  it('checkWritable sur un dossier inscriptible : rien au journal, aucun fichier laissé', async () => {
+    const { store: s, logger } = store();
+    await s.checkWritable();
+    expect(s.issue()).toBeUndefined();
+    expect(logger.entries).toEqual([]);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  // root ignore les droits : le test n'aurait pas de sens.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'dossier en lecture seule : l’état existant reste lu, les changements s’y ajoutent en mémoire',
+    async () => {
+      await store().store.set('ancienne', 'valeur');
+      const before = await readFile(join(root, STATE_FILE), 'utf8');
+      await chmod(root, 0o500);
+      try {
+        const { store: s } = store();
+        await s.checkWritable();
+        expect(s.issue()).toBe('EACCES');
+        await s.set(KEY, ID);
+        expect([await s.get('ancienne'), await s.get(KEY)]).toEqual(['valeur', ID]);
+        expect(await readFile(join(root, STATE_FILE), 'utf8')).toBe(before);
+      } finally {
+        await chmod(root, 0o700);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'state.json illisible (droits) dans un dossier inscriptible : jamais remplacé',
+    async () => {
+      const file = join(root, STATE_FILE);
+      await store().store.set('ancienne', 'valeur');
+      await chmod(file, 0o000);
+      const { store: s } = store();
+      await s.checkWritable();
+      await s.set(KEY, ID);
+      expect(await s.get(KEY)).toBe(ID);
+      await chmod(file, 0o600);
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ancienne: 'valeur' });
+      // Lisible de nouveau : la prochaine écriture complète le fichier.
+      await s.set('autre', 'y');
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+        ancienne: 'valeur',
+        [KEY]: ID,
+        autre: 'y',
+      });
+    },
+  );
 
   it('delete supprime la clé et garde les autres, y compris depuis une autre instance', async () => {
     const { store: first } = store();

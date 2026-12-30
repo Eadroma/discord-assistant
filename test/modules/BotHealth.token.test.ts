@@ -115,6 +115,8 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     ['vide', ''],
     ['faite d’espaces', ' '],
     ['illisible (NaN)', 'abc'],
+    ['« 07 »', '07'],
+    ['« 7.0 »', '7.0'],
   ])('valeur mémorisée %s : inconnue, un seul DM exact puis état réparé', async (_, stored) => {
     const { health, messenger, state, at } = setup();
     const key = `health:token-expiration:${EXPIRATION.toISOString()}`;

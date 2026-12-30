@@ -143,7 +143,7 @@ Si la clé fuit : onglet **Clés** du compte de service, supprime-la, crée-en u
 
 Le bot lit la liste des sites à surveiller sur la route de statut du portfolio, puis vérifie chacun toutes les 5 minutes. Il t'écrit quand un site est en panne deux contrôles de suite, puis quand il est rétabli.
 
-`STATUS_URL` doit être exactement l'URL qui répond 200, en https, sans identifiants ni port. Pour le portfolio de l'auteur : `https://eadroma.dev/api/status`. **Pas `www.eadroma.dev`** : `www` répond par une redirection 307, et le bot ne suit aucune redirection. La liste des sites ne serait jamais lue : aucun site surveillé, sans DM, seulement `code="307"` dans le journal. Vérifie depuis ton ordinateur :
+`STATUS_URL` doit être exactement l'URL qui répond 200, en https, sans identifiants ni port. Pour le portfolio de l'auteur : `https://eadroma.dev/api/status`. **Pas `www.eadroma.dev`** : `www` répond par une redirection 307, et le bot ne suit aucune redirection. La liste des sites ne serait jamais lue : aucun site surveillé, et un DM « Liste des sites illisible » (`307`) après trois contrôles de suite. Vérifie depuis ton ordinateur :
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' https://eadroma.dev/api/status   # 200 attendu
@@ -405,9 +405,9 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | Rien n'est transféré | mauvais `CONTACT_CHANNEL_ID` ou `CONTACT_WEBHOOK_ID`, ou le bot ne voit pas le salon (étape 1.3) |
 | Récap GitHub en erreur 401, ou DM « Jeton GitHub du bot refusé (401) » | jeton GitHub expiré ou supprimé (étape 3) |
 | DM de santé : `dependabot-alerts` : échec du démarrage (`permission-dependabot`) | le jeton n'a pas la permission **Dependabot alerts** en lecture (étape 3) |
-| DM de santé : `sites` : configuration incomplète, manque `STATUS_URL` | `STATUS_URL` vide ou invalide (pas https, identifiants ou port) (étape 4 bis) |
+| DM de santé : `sites` : configuration invalide (`STATUS_URL`) | `STATUS_URL` invalide (pas https, identifiants ou port) (étape 4 bis) |
 | Journal : `historique de disponibilité non enregistré` avec `code="401"` | jeton Upstash refusé : jeton read-only, ou jeton réinitialisé (étape 4 bis) |
-| Journal : `liste des sites indisponible` avec `code="307"`, et aucun DM de panne | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
+| DM « Liste des sites illisible » avec le code `307` | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
 | `/pr` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
 | `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
 | Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
@@ -418,7 +418,7 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | `ConfigError [AGENT_PR_MARKER]` au démarrage | `AGENT_PR_MARKER` de 1 à 7 caractères : allonge-le, ou retire la ligne pour garder la valeur par défaut |
 | `ConfigError [TZ]` au démarrage | `TZ` n'est pas un fuseau IANA (`Europe/Paris`, `UTC`…) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
-| `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
+| DM de santé : État du bot gardé en mémoire (`EACCES`, `EROFS`…) | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
 | `update.sh` : `le retour arrière a échoué aussi (git reset, npm ci ou build)` | `npm ci` ou le build échoue durablement (réseau, disque plein) : ne redémarre pas le service, corrige la cause, puis relance `update.sh` |
 | `update.sh` : `le retour arrière a échoué aussi : … ne tient pas non plus` | l'ancienne version plante aussi, donc la cause n'est pas le code : lis `journalctl -u discord-assistant -n 50` (souvent `/etc/discord-assistant/env` ou Discord) |
 

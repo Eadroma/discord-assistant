@@ -3,6 +3,7 @@ import type { DisabledModule } from '../core/Bot.js';
 import type { ChannelIssue } from '../services/ChannelMessenger.js';
 
 export const HEALTH_HEADER = 'Modules désactivés au démarrage';
+export const STATE_HEADER = 'État du bot gardé en mémoire';
 
 /** Lignes du DM quand les alertes CI et PR restent inactives à cause de leur salon. */
 const CHANNEL_ISSUES: Readonly<Record<ChannelIssue, string>> = {
@@ -14,8 +15,8 @@ const CHANNEL_ISSUES: Readonly<Record<ChannelIssue, string>> = {
 
 /**
  * Texte du DM de santé : une ligne par module désactivé (config incomplète, puis échec de
- * `start()`, puis salon d'alertes refusé). Renvoie `undefined` si aucun module n'est désactivé :
- * pas de DM.
+ * `start()`, puis salon d'alertes refusé), puis un paragraphe si l'état ne peut pas être enregistré
+ * (`stateIssue`, code de l'erreur). Renvoie `undefined` s'il n'y a rien à signaler : pas de DM.
  * Ne contient que des noms de modules, des noms de variables et des codes au format `SAFE_CODE`
  * (`errorCode`, sans espace ni accent grave) : rien qui vienne d'un message d'erreur ou d'une valeur.
  */
@@ -23,6 +24,7 @@ export function formatHealthReport(
   incomplete: readonly IncompleteSection[],
   disabled: readonly DisabledModule[],
   channelIssue?: ChannelIssue,
+  stateIssue?: string,
 ): string | undefined {
   const lines = [
     ...incomplete.map((section) => `- ${code(section.module)} : ${incompleteReason(section)}`),
@@ -31,8 +33,15 @@ export function formatHealthReport(
     ),
     ...(channelIssue === undefined ? [] : [CHANNEL_ISSUES[channelIssue]]),
   ];
-  if (lines.length === 0) return undefined;
-  return [`**${HEALTH_HEADER}**`, ...lines].join('\n');
+  const paragraphs = [
+    ...(lines.length === 0 ? [] : [[`**${HEALTH_HEADER}**`, ...lines].join('\n')]),
+    ...(stateIssue === undefined
+      ? []
+      : [
+          `**${STATE_HEADER}**\nImpossible d'écrire dans \`STATE_DIR\` (${code(stateIssue)}). Les modules fonctionnent, mais l'état sera perdu au prochain arrêt : des alertes pourront être répétées.`,
+        ]),
+  ];
+  return paragraphs.length === 0 ? undefined : paragraphs.join('\n\n');
 }
 
 /**

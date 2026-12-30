@@ -51,11 +51,13 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json`, jamais de contenu 
 |---|---|---|
 | `lastContactMessageId` | ContactNotifier | id du dernier message traité |
 | `dependabotSeenAlerts`, `dependabotLastError` | DependabotAlerts | alertes déjà signalées (`propriétaire/dépôt#n`), dernier code d'erreur |
-| `sites:list`, `sites:state` | SiteMonitor | liste des sites, état haut/bas |
+| `sites:list`, `sites:listState`, `sites:state` | SiteMonitor | liste des sites, échecs de sa lecture, état haut/bas |
 | `ciPrAlertsRuns`, `ciPrAlertsPrs` | CiPrAlerts | runs en échec et têtes de PR déjà signalés |
 | `weekly:YYYY-MM-DD` | DailyCounters (bilan de la semaine) | nombres, noms de dépôts, ids de sites ; 14 jours |
 | `reportedIncidents.<service>` | ServiceIncidents | ids des incidents déjà signalés |
 | `health:token-expiration:<date>` | BotHealth | dernier rappel d'expiration envoyé |
+
+Si `STATE_DIR` n'est pas inscriptible, `JsonFileStateStore` garde l'état en mémoire (perdu à l'arrêt), réessaie à chaque écriture, et `BotHealth` le signale au démarrage.
 
 Le contenu des messages n'est jamais journalisé.
 
@@ -100,7 +102,7 @@ src/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
-    BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec, salon d'alertes public ou illisible)
+    BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec, salon d'alertes public ou illisible) et de l'état gardé en mémoire
     DependabotAlerts.ts, SiteMonitor.ts, ServiceIncidents.ts, WeeklyReport.ts
     CiPrAlerts.ts            # alertes CI et PR dans le salon ALERTS_CHANNEL_ID
     PendingPrs.ts            # commande /pr

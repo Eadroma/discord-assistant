@@ -72,14 +72,18 @@ export interface BotHealthDeps {
    * `() => alerts.channelIssue()`). Absent si les alertes ne sont pas configurées.
    */
   readonly alertsChannel?: (() => Promise<ChannelIssue | undefined>) | undefined;
+  /** Code de l'erreur si l'état n'est gardé qu'en mémoire (en pratique `() => state.issue()`). */
+  readonly stateIssue?: (() => string | undefined) | undefined;
   readonly logger: Logger;
   readonly token?: TokenCheckDeps | undefined;
 }
 
 /**
  * À la connexion (`ready`), envoie un seul DM qui liste les modules désactivés (config incomplète,
- * `start()` en échec, ou salon d'alertes public ou illisible). Rien si la liste est vide. Une seule
- * fois par démarrage, même si `clientReady` revient. À enregistrer en dernier : tous les `start()` sont alors passés.
+ * `start()` en échec, ou salon d'alertes public ou illisible) et dit si l'état n'est gardé qu'en
+ * mémoire (`STATE_DIR` non inscriptible). Rien s'il n'y a rien à signaler. Une seule fois par
+ * démarrage, même si `clientReady` revient. À enregistrer en dernier : tous les `start()` sont alors
+ * passés.
  */
 export class BotHealth implements Module {
   public readonly name = 'bot-health';
@@ -89,6 +93,7 @@ export class BotHealth implements Module {
   private readonly disabledModules: () => readonly DisabledModule[];
   private readonly incomplete: readonly IncompleteSection[];
   private readonly alertsChannel: BotHealthDeps['alertsChannel'];
+  private readonly stateIssue: BotHealthDeps['stateIssue'];
   private readonly logger: Logger;
   private readonly token: TokenCheckDeps | undefined;
   private reported = false;
@@ -100,6 +105,7 @@ export class BotHealth implements Module {
     this.disabledModules = deps.disabledModules;
     this.incomplete = deps.incomplete;
     this.alertsChannel = deps.alertsChannel;
+    this.stateIssue = deps.stateIssue;
     this.logger = deps.logger;
     this.events = { ready: () => this.report() };
     this.token = deps.token;
@@ -178,13 +184,15 @@ export class BotHealth implements Module {
     this.reported = true;
     const disabled = this.disabledModules();
     const channelIssue = await this.alertsChannel?.();
-    const text = formatHealthReport(this.incomplete, disabled, channelIssue);
+    const stateIssue = this.stateIssue?.();
+    const text = formatHealthReport(this.incomplete, disabled, channelIssue, stateIssue);
     if (text === undefined) return;
     await this.messenger.send(text);
-    this.logger.warn('DM des modules désactivés envoyé', {
+    this.logger.warn('DM de santé envoyé', {
       incomplete: this.incomplete.map((s) => s.module).join(','),
       failed: disabled.map((m) => m.name).join(','),
       ...(channelIssue && { alertsChannel: channelIssue }),
+      ...(stateIssue !== undefined && { state: stateIssue }),
     });
   }
 }
