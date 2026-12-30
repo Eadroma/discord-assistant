@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import type { Logger } from './core/Logger.js';
 import { isSafeStatusUrl } from './services/StatusClient.js';
+import { isSafeUpstashUrl } from './services/UptimeStore.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -40,6 +41,14 @@ export interface SitesConfig {
   readonly cron: string;
 }
 
+/** Historique de disponibilité dans Upstash Redis, lu par eadroma-dev. */
+export interface UptimeConfig {
+  /** `UPSTASH_REDIS_REST_URL`, en https, sans identifiants, port, requête ni fragment. */
+  readonly url: string;
+  /** `UPSTASH_REDIS_REST_TOKEN`, jeton d'écriture. Secret. */
+  readonly token: string;
+}
+
 export interface IncidentsConfig {
   readonly cron: string;
 }
@@ -75,6 +84,8 @@ export interface Config {
   readonly github: GitHubConfig | undefined;
   readonly calendar: CalendarConfig | undefined;
   readonly sites: SitesConfig | undefined;
+  /** Historique Upstash : utilisé seulement si la section sites est active. */
+  readonly uptime: UptimeConfig | undefined;
   /** Alertes CI et PR dans un salon : il faut aussi la section github (même jeton). */
   readonly alerts: AlertsConfig | undefined;
   /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
@@ -235,6 +246,30 @@ export function loadConfig(env: Env, logger: Logger): Config {
     }
   }
 
+  // Historique Upstash : URL invalide = section incomplète, comme STATUS_URL ; ni l'URL ni le
+  // jeton ne sont journalisés. Sans les deux variables, rien n'est écrit.
+  const uptimeVars = section('uptime', ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN']);
+  let uptime: UptimeConfig | undefined;
+  if (uptimeVars !== undefined) {
+    if (isSafeUpstashUrl(uptimeVars.UPSTASH_REDIS_REST_URL)) {
+      uptime = {
+        url: uptimeVars.UPSTASH_REDIS_REST_URL,
+        token: uptimeVars.UPSTASH_REDIS_REST_TOKEN,
+      };
+    } else {
+      logger.warn('module désactivé : configuration invalide', {
+        module: 'uptime',
+        invalid: 'UPSTASH_REDIS_REST_URL',
+      });
+      incomplete.push({ module: 'uptime', missing: ['UPSTASH_REDIS_REST_URL'] });
+    }
+  }
+
+  if (uptime !== undefined && sites === undefined) {
+    // Rien à écrire sans surveillance des sites : pas une erreur, seulement une information.
+    logger.info('historique Upstash inutilisé sans STATUS_URL', { module: 'uptime' });
+  }
+
   // Alertes : la section a besoin du jeton GitHub. Sans section github complète, elle est
   // incomplète (variables GitHub manquantes), pas en erreur.
   const alertsVars = section('alerts', ['ALERTS_CHANNEL_ID', 'ALERTS_REPOS']);
@@ -270,6 +305,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
     github,
     calendar,
     sites,
+    uptime,
     alerts,
     incidents,
     weekly,

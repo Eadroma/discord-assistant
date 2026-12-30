@@ -14,6 +14,7 @@ Où va chaque secret :
 | Ton id utilisateur, id du salon, id du webhook | non (mais personnels) | `/etc/discord-assistant/env` |
 | URL complète du webhook | **oui** (elle contient le jeton du webhook) | nulle part : on n'en garde que l'id |
 | Jeton GitHub | oui | `/etc/discord-assistant/env` (`GITHUB_TOKEN`) |
+| Jeton Upstash d'écriture | oui | `/etc/discord-assistant/env` (`UPSTASH_REDIS_REST_TOKEN`) |
 | Clé JSON du compte de service Google | oui | `/etc/discord-assistant/google-sa.json` |
 
 Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage. Le bilan de la semaine (`WEEKLY_CRON`, dimanche 20 h par défaut) s'active dès que le relais de contact, les modules GitHub ou la surveillance des sites sont configurés. Il couvre du dimanche précédent au samedi, parce que le récap GitHub de 21 h du dimanche n'est pas encore enregistré à 20 h (décision du PO). Il additionne commits, PR fusionnées, dépôts les plus actifs, messages de contact, nouvelles étoiles et disponibilité de chaque site. La disponibilité est arrondie à l'inférieur à 0,1 %, comme sur eadroma-dev : « 100,0 % » veut dire aucun échec. Ses compteurs quotidiens restent 14 jours dans `state.json` : des nombres, des noms de dépôts et des ids de sites, jamais un titre ni un message. Les alertes CI et PR (étape 4 ter) et la commande `/pr` sont facultatives elles aussi.
@@ -141,6 +142,19 @@ curl -s -o /dev/null -w '%{http_code}\n' https://eadroma.dev/api/status   # 200 
 ```
 
 Une URL invalide (http, identifiants, port) désactive le module, et le DM de santé du démarrage le signale.
+
+### Historique dans Upstash (facultatif)
+
+Avec la surveillance des sites, le bot peut écrire chaque contrôle dans une base Upstash Redis : par site et par jour UTC, le nombre de vérifications et de succès (`uptime:<site>:<jour>`, gardé 35 jours), et chaque panne finie (`outages:<site>`, 100 au plus). eadroma.dev en tire l'historique sur 30 jours. **Seul le propriétaire crée la base et pose les jetons ; aucun agent ne les manipule.**
+
+1. Sur <https://console.upstash.com/>, crée une base **Redis** gratuite (région proche de la VM).
+2. Onglet **REST API** de la base : copie l'URL REST (`https://…`) et le jeton REST **standard** (écriture), pas le jeton **read-only**.
+3. Sur la VM, dans `/etc/discord-assistant/env` (étape 7) : `UPSTASH_REDIS_REST_URL` et `UPSTASH_REDIS_REST_TOKEN`. Le jeton en lecture seule va dans Vercel, pour eadroma-dev, jamais sur la VM.
+4. `sudo systemctl restart discord-assistant`.
+
+L'URL doit être en https, sans identifiants ni port : sinon le module est désactivé et le DM de santé signale `UPSTASH_REDIS_REST_URL`. Sans les deux variables, rien n'est écrit. Un échec d'écriture (Upstash indisponible, jeton refusé) est journalisé avec son code seulement (`historique de disponibilité non enregistré`, `code="401"` par exemple) : les alertes partent quand même, et le contrôle suivant écrit normalement. Ce contrôle-là manque à l'historique.
+
+Si le jeton fuit : console Upstash, **REST API**, **Reset** du jeton, puis remplace `UPSTASH_REDIS_REST_TOKEN`.
 
 ---
 
@@ -292,6 +306,10 @@ AGENDA_CRON=30 7 * * *
 STATUS_URL=https://eadroma.dev/api/status
 SITES_CRON=*/5 * * * *
 
+# Historique Upstash (vide = désactivé) : jeton d'écriture, posé par le propriétaire seulement
+UPSTASH_REDIS_REST_URL=https://<base>.upstash.io
+UPSTASH_REDIS_REST_TOKEN=remplacer-par-le-jeton-upstash
+
 # Bilan de la semaine (actif avec le module contact, les modules GitHub ou les sites)
 WEEKLY_CRON=0 20 * * 0
 
@@ -376,6 +394,7 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | Récap GitHub en erreur 401, ou DM « Jeton GitHub du bot refusé (401) » | jeton GitHub expiré ou supprimé (étape 3) |
 | DM de santé : `dependabot-alerts` : échec du démarrage (`permission-dependabot`) | le jeton n'a pas la permission **Dependabot alerts** en lecture (étape 3) |
 | DM de santé : `sites` : configuration incomplète, manque `STATUS_URL` | `STATUS_URL` vide ou invalide (pas https, identifiants ou port) (étape 4 bis) |
+| Journal : `historique de disponibilité non enregistré` avec `code="401"` | jeton Upstash refusé : jeton read-only, ou jeton réinitialisé (étape 4 bis) |
 | Journal : `liste des sites indisponible` avec `code="307"`, et aucun DM de panne | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
 | `/pr` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
 | `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
@@ -402,4 +421,5 @@ Révoque-le d'abord, remplace-le ensuite dans `/etc/discord-assistant/env`, puis
 - jeton Discord : portail, onglet **Bot**, **Reset Token** ;
 - URL du webhook : supprime le webhook et crée-en un autre (son id change : mets à jour `CONTACT_WEBHOOK_ID` et le portfolio) ;
 - jeton GitHub : supprime-le (étape 3) ;
+- jeton Upstash : **Reset** dans la console Upstash (étape 4 bis) ;
 - clé Google : supprime-la dans la console (étape 4).

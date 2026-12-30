@@ -3,6 +3,7 @@ import type { Module, ScheduledTask } from '../core/Module.js';
 import { formatSiteDown, formatSiteRecovered } from '../format/sites.js';
 import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
+import type { Outage, SiteCheck, UptimeStore } from '../services/UptimeStore.js';
 import type { StateStore } from '../services/StateStore.js';
 import {
   hostProblem,
@@ -31,6 +32,8 @@ export interface SiteMonitorDeps {
   readonly now?: () => Date;
   /** Compteurs du bilan de la semaine (#32) ; absent = rien n'est compté. */
   readonly counters?: DailyCounters | undefined;
+  /** Historique Upstash lu par eadroma-dev (#40) ; absent = rien n'est écrit. */
+  readonly uptime?: UptimeStore | undefined;
 }
 
 export const DEFAULT_SITES_CRON = '*/5 * * * *';
@@ -47,6 +50,11 @@ interface SiteState {
   downSince: string | undefined;
   /** DM « en panne » envoyé pour cette série. */
   alerted: boolean;
+  /**
+   * Fin de la panne déjà passée à l'UptimeStore, alors que le DM « rétabli » n'est pas encore
+   * parti (l'alerte reste ouverte) : la panne n'est pas écrite une seconde fois. Absent sinon.
+   */
+  outageLogged?: true;
 }
 
 /**
@@ -65,6 +73,7 @@ export class SiteMonitor implements Module {
   private readonly logger: Logger;
   private readonly now: () => Date;
   private readonly counters: DailyCounters | undefined;
+  private readonly uptime: UptimeStore | undefined;
   private running = false;
 
   public constructor(deps: SiteMonitorDeps) {
@@ -76,6 +85,7 @@ export class SiteMonitor implements Module {
     this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
     this.counters = deps.counters;
+    this.uptime = deps.uptime;
     this.tasks = [{ name: 'check', cron: deps.config.cron, run: () => this.tick() }];
   }
 
@@ -106,6 +116,7 @@ export class SiteMonitor implements Module {
     const after = new Map<string, SiteState>();
     const results = await Promise.all(sites.map((site) => this.prober.probe(site.host)));
     const now = this.now();
+    const outages: Outage[] = [];
 
     for (const [i, site] of sites.entries()) {
       const result = results[i];
@@ -118,13 +129,41 @@ export class SiteMonitor implements Module {
       after.set(
         site.id,
         result.ok
-          ? await this.onSuccess(site, previous, now)
+          ? await this.onSuccess(site, previous, now, outages)
           : await this.onFailure(site, previous, now, result.code),
       );
     }
     // Un site absent de la liste perd son état, sans DM.
     await this.writeStates(after);
     await this.count(sites, results, now);
+    await this.recordUptime(sites, results, now, outages);
+  }
+
+  /**
+   * Historique Upstash (jour UTC) : une vérification par site sondé, un succès s'il a répondu, et
+   * les pannes finies à ce passage. Mêmes règles que {@link count} (passage ignoré ou hôte refusé :
+   * rien). Un échec est journalisé avec son code seulement ; l'alerte est déjà partie, et le
+   * passage suivant écrira normalement (ce passage-ci est perdu pour l'historique).
+   */
+  private async recordUptime(
+    sites: readonly Site[],
+    results: readonly ({ ok: boolean } | undefined)[],
+    now: Date,
+    outages: readonly Outage[],
+  ): Promise<void> {
+    if (this.uptime === undefined) return;
+    const checks: SiteCheck[] = [];
+    for (const [i, site] of sites.entries()) {
+      const result = results[i];
+      if (result !== undefined) checks.push({ siteId: site.id, ok: result.ok });
+    }
+    try {
+      await this.uptime.record(now, checks, outages);
+    } catch (error) {
+      this.logger.warn('historique de disponibilité non enregistré', {
+        code: errorCode(error) ?? 'erreur',
+      });
+    }
   }
 
   /**
@@ -154,14 +193,28 @@ export class SiteMonitor implements Module {
     }
   }
 
-  private async onSuccess(site: Site, previous: SiteState, now: Date): Promise<SiteState> {
+  /**
+   * Succès. Une panne (au moins {@link FAILURES_BEFORE_ALERT} échecs de suite, ou alerte envoyée)
+   * finit ici : elle est ajoutée à `outages` (premier échec → ce passage), une seule fois.
+   */
+  private async onSuccess(
+    site: Site,
+    previous: SiteState,
+    now: Date,
+    outages: Outage[],
+  ): Promise<SiteState> {
     const healthy: SiteState = { failures: 0, downSince: undefined, alerted: false };
+    const wasDown = previous.alerted || previous.failures >= FAILURES_BEFORE_ALERT;
+    if (wasDown && previous.downSince !== undefined && previous.outageLogged !== true) {
+      outages.push({ siteId: site.id, start: new Date(previous.downSince), end: now });
+    }
     if (!previous.alerted) return healthy;
     const since = previous.downSince === undefined ? now : new Date(previous.downSince);
     const sent = await this.send(site, formatSiteRecovered(site, now.getTime() - since.getTime()));
     if (sent) this.logger.info('site rétabli', { site: site.id });
-    // DM raté : l'alerte reste ouverte, le « rétabli » repartira au prochain succès.
-    return sent ? healthy : previous;
+    // DM raté : l'alerte reste ouverte, le « rétabli » repartira au prochain succès ; la panne,
+    // elle, est déjà passée à l'historique.
+    return sent ? healthy : { ...previous, outageLogged: true };
   }
 
   private async onFailure(
@@ -174,6 +227,9 @@ export class SiteMonitor implements Module {
       failures: previous.failures + 1,
       downSince: previous.downSince ?? now.toISOString(),
       alerted: previous.alerted,
+      // Alerte toujours ouverte (DM « rétabli » raté) dont la panne est déjà écrite : elle ne
+      // l'est pas une seconde fois.
+      ...(previous.outageLogged === true ? { outageLogged: true as const } : {}),
     };
     this.logger.info('échec du site', {
       site: site.id,
@@ -271,7 +327,7 @@ export class SiteMonitor implements Module {
 
 function toSiteState(value: unknown): SiteState | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { failures, downSince, alerted } = value as Record<string, unknown>;
+  const { failures, downSince, alerted, outageLogged } = value as Record<string, unknown>;
   if (typeof failures !== 'number' || !Number.isInteger(failures) || failures < 0) return undefined;
   if (
     downSince !== undefined &&
@@ -279,5 +335,6 @@ function toSiteState(value: unknown): SiteState | undefined {
   ) {
     return undefined;
   }
-  return { failures, downSince, alerted: alerted === true };
+  const state: SiteState = { failures, downSince, alerted: alerted === true };
+  return outageLogged === true ? { ...state, outageLogged: true } : state;
 }

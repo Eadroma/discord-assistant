@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { LIST_KEY, SiteMonitor, STATE_KEY } from '../../src/modules/SiteMonitor.js';
 import { DailyCounters } from '../../src/services/DailyCounters.js';
+import { UpstashUptimeStore } from '../../src/services/UptimeStore.js';
+import { FakeUpstash } from '../doubles/FakeUpstash.js';
 import {
   HttpSiteProber,
   StatusError,
@@ -526,5 +528,190 @@ describe('SiteMonitor : compteurs du bilan de la semaine', () => {
     expect(state.values.has(STATE_KEY)).toBe(true);
     const warnings = logger.byLevel('warn').filter((e) => e.message.startsWith('compteurs'));
     expect(warnings.map((e) => e.context)).toEqual([{ code: 'EIO' }, { code: 'EIO' }]);
+  });
+});
+
+describe('SiteMonitor : historique Upstash (#40)', () => {
+  // Valeurs factices : aucune vraie base ni aucun vrai jeton.
+  const TOKEN = 'jeton-upstash-factice-0123456789';
+
+  /** SiteMonitor avec UptimeStore sur un Upstash simulé, DailyCounters et un DM réglable. */
+  function recorded(options: { sites?: Site[]; prober?: SiteProber } = {}) {
+    const answers = new Map<string, FakeAnswer>();
+    const fake = fakeFetch((url) => answers.get(new URL(url).hostname) ?? 200);
+    const status = new FakeStatusClient();
+    status.sites = options.sites ?? [SITE_A];
+    const state = new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    const upstash = new FakeUpstash();
+    const logger = new FakeLogger();
+    const sent: string[] = [];
+    let dmFails = false;
+    let now = START;
+    const monitor = new SiteMonitor({
+      status,
+      prober: options.prober ?? new HttpSiteProber({ fetch: fake.fetch }),
+      messenger: {
+        send: (text) => {
+          if (dmFails) return Promise.reject(Object.assign(new Error('DM'), { code: 50007 }));
+          sent.push(text);
+          return Promise.resolve();
+        },
+      },
+      state,
+      config: { cron: '*/5 * * * *', timezone: 'Europe/Paris' },
+      logger,
+      now: () => now,
+      counters,
+      uptime: new UpstashUptimeStore({
+        url: 'https://base-factice.upstash.invalid',
+        token: TOKEN,
+        fetch: upstash.fetch,
+      }),
+    });
+    const pass = async (answer: FakeAnswer) => {
+      answers.set(SITE_A.host, answer);
+      await monitor.tick();
+      now = new Date(now.getTime() + FIVE_MIN);
+    };
+    return {
+      monitor,
+      upstash,
+      counters,
+      logger,
+      sent,
+      pass,
+      at: (date: Date) => {
+        now = date;
+      },
+      failDm: (fails: boolean) => {
+        dmFails = fails;
+      },
+    };
+  }
+
+  const outages = (upstash: FakeUpstash) =>
+    (upstash.lists.get('outages:demo-a') ?? []).map((entry) => JSON.parse(entry) as unknown);
+
+  it('passage OK puis échec : checks à chaque passage, ok seulement au succès', async () => {
+    const { upstash, pass } = recorded();
+    await pass(200);
+    await pass(500);
+    await pass(200);
+    expect(upstash.hash('uptime:demo-a:2026-01-01')).toEqual({ checks: 3, ok: 2 });
+    expect(upstash.requests).toHaveLength(3);
+  });
+
+  it('fin de panne : un LPUSH { start: premier échec, end: succès }, une seule fois', async () => {
+    const { upstash, sent, pass } = recorded();
+    await pass(500); // 08:00, premier échec
+    await pass(500); // 08:05, DM « en panne »
+    expect(outages(upstash)).toEqual([]); // panne en cours : rien d'écrit
+    await pass(200); // 08:10, rétabli
+    await pass(200);
+    expect(sent).toHaveLength(2);
+    expect(outages(upstash)).toEqual([
+      { start: '2026-01-01T08:00:00.000Z', end: '2026-01-01T08:10:00.000Z' },
+    ]);
+    const commands = upstash.requests.flatMap((r) => r.commands.map((c) => c[0]));
+    expect(commands.filter((c) => c === 'LPUSH')).toHaveLength(1);
+    expect(commands.filter((c) => c === 'LTRIM')).toHaveLength(1);
+  });
+
+  it('un échec isolé n’est pas une panne : aucun LPUSH', async () => {
+    const { upstash, pass } = recorded();
+    await pass(500);
+    await pass(200);
+    expect(upstash.lists.size).toBe(0);
+  });
+
+  it('DM « en panne » raté : la panne est quand même écrite à sa fin', async () => {
+    const { upstash, pass, failDm } = recorded();
+    failDm(true);
+    await pass(500);
+    await pass(500);
+    await pass(200);
+    expect(outages(upstash)).toHaveLength(1);
+  });
+
+  it('DM « rétabli » raté : panne écrite au premier succès, pas une seconde fois au DM suivant', async () => {
+    const { upstash, sent, pass, failDm } = recorded();
+    await pass(500);
+    await pass(500);
+    failDm(true);
+    await pass(200); // panne écrite, DM « rétabli » raté
+    failDm(false);
+    await pass(500); // l'alerte est toujours ouverte
+    await pass(200); // DM « rétabli » envoyé
+    expect(sent.filter((t) => t.startsWith('**Site rétabli**'))).toHaveLength(1);
+    expect(outages(upstash)).toEqual([
+      { start: '2026-01-01T08:00:00.000Z', end: '2026-01-01T08:10:00.000Z' },
+    ]);
+  });
+
+  it('Upstash en 500 : avertissement avec le code seul, l’alerte part, le passage suivant écrit', async () => {
+    const { upstash, logger, sent, pass } = recorded();
+    upstash.status = 500;
+    await pass(500);
+    await pass(500);
+    expect(sent).toHaveLength(1); // DM « en panne » envoyé malgré Upstash
+    const warnings = logger.byLevel('warn').filter((e) => e.message.startsWith('historique'));
+    expect(warnings.map((e) => e.context)).toEqual([{ code: '500' }, { code: '500' }]);
+    upstash.status = 200;
+    await pass(200);
+    expect(upstash.hash('uptime:demo-a:2026-01-01')).toEqual({ checks: 1, ok: 1 });
+    expect(outages(upstash)).toHaveLength(1);
+  });
+
+  it('jeton et URL d’Upstash absents des journaux, même en échec', async () => {
+    const { upstash, logger, pass } = recorded();
+    upstash.failing = 'network';
+    await pass(500);
+    upstash.failing = undefined;
+    upstash.status = 401;
+    await pass(200);
+    const logged = JSON.stringify(logger.entries);
+    expect(logged).not.toContain(TOKEN);
+    expect(logged).not.toContain('upstash.invalid');
+    for (const request of upstash.requests) expect(request.url).not.toContain(TOKEN);
+  });
+
+  it('jour UTC autour de minuit à Paris ; DailyCounters garde le jour de Paris', async () => {
+    const { upstash, counters, pass, at } = recorded();
+    at(new Date('2026-01-01T23:30:00Z')); // 00:30 le 2 janvier à Paris
+    await pass(200);
+    expect(upstash.hash('uptime:demo-a:2026-01-01')).toEqual({ checks: 1, ok: 1 });
+    expect(upstash.hashes.has('uptime:demo-a:2026-01-02')).toBe(false);
+    expect(await counters.sum(['2026-01-02'], 'siteChecks:')).toEqual({
+      'siteChecks:demo-a': 1,
+    });
+  });
+
+  it('un passage ignoré (le précédent tourne encore) n’écrit rien ; un hôte refusé non plus', async () => {
+    let release: () => void = () => undefined;
+    let probes = 0;
+    const prober: SiteProber = {
+      probe: () => {
+        probes++;
+        if (probes > 1) return Promise.resolve({ ok: true });
+        return new Promise<ProbeResult>((resolve) => {
+          release = () => {
+            resolve({ ok: true });
+          };
+        });
+      },
+    };
+    const { monitor, upstash } = recorded({
+      sites: [SITE_A, { id: 'piege', name: 'Piège', host: '127.0.0.1' }],
+      prober,
+    });
+    const first = monitor.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await monitor.tick(); // ignoré
+    release();
+    await first;
+    expect(upstash.requests).toHaveLength(1);
+    expect([...upstash.hashes.keys()]).toEqual(['uptime:demo-a:2026-01-01']);
+    expect(upstash.hash('uptime:demo-a:2026-01-01')).toEqual({ checks: 1, ok: 1 });
   });
 });

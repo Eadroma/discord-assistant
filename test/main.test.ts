@@ -23,6 +23,7 @@ import { ContactNotifier } from '../src/modules/ContactNotifier.js';
 import { GitHubRecap } from '../src/modules/GitHubRecap.js';
 import { PendingPrs } from '../src/modules/PendingPrs.js';
 import { DiscordChannelMessenger } from '../src/services/ChannelMessenger.js';
+import { UpstashUptimeStore } from '../src/services/UptimeStore.js';
 import { DailyCounters } from '../src/services/DailyCounters.js';
 import { RepoActivityRestClient } from '../src/services/RepoActivityClient.js';
 import { Bot } from '../src/core/Bot.js';
@@ -198,6 +199,10 @@ const SECTIONS = {
   sites: { STATUS_URL: 'https://status.example.invalid/api/status' },
   alerts: { ALERTS_CHANNEL_ID: '600000000000000006', ALERTS_REPOS: 'octo-user/demo-a' },
   guild: { DISCORD_GUILD_ID: '400000000000000004' },
+  uptime: {
+    UPSTASH_REDIS_REST_URL: 'https://base-factice.upstash.invalid',
+    UPSTASH_REDIS_REST_TOKEN: 'jeton-upstash-factice',
+  },
 } as const;
 type SectionName = keyof typeof SECTIONS;
 
@@ -501,5 +506,26 @@ describe('buildBotDeps (ce que main() passe au Bot)', () => {
     if (pending === undefined) throw new Error('pending-prs attendu');
     bot.register(pending);
     await expect(bot.start()).rejects.toMatchObject({ code: 'DISCORD_GUILD_ID' });
+  });
+});
+
+describe('buildModules : historique Upstash (#40)', () => {
+  const field = (modules: { name: string }[], key: string): unknown =>
+    (modules.find((m) => m.name === 'sites') as unknown as Record<string, unknown>)[key];
+
+  it('avec sites et uptime : SiteMonitor reçoit un UpstashUptimeStore, sans appel réseau', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const modules = modulesFor(configWith(['sites', 'uptime']));
+    expect(field(modules, 'uptime')).toBeInstanceOf(UpstashUptimeStore);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('sans uptime : SiteMonitor n’écrit rien ; sans sites : aucun module de plus', () => {
+    expect(field(modulesFor(configWith(['sites'])), 'uptime')).toBeUndefined();
+    expect(modulesFor(configWith(['uptime'])).map((m) => m.name)).toEqual([
+      'service-incidents',
+      'bot-health',
+    ]);
   });
 });
