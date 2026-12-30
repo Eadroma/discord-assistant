@@ -307,6 +307,58 @@ describe('DailyAlerts : état', () => {
     expect(logger.entries.map((e) => e.context)).toEqual([{ code: 'etat-invalide' }]);
   });
 
+  it('250 alertes stockées : 200 gardées, les plus récentes', async () => {
+    const at = Date.parse('2026-12-31T13:00:00Z');
+    const alerts = Array.from({ length: 250 }, (_, i) => ({ ...pr(250 - i), at }));
+    const raw = JSON.stringify({ date: '2026-12-31', dirty: true, alerts });
+    const { daily, channel, stored } = setup({
+      state: new InMemoryStateStore({ [DAY_KEY]: raw }),
+    });
+    await daily.sync();
+    const ids = (stored().alerts as { id: number }[]).map((a) => a.id);
+    expect(ids).toHaveLength(200);
+    expect([ids[0], ids[199]]).toEqual([250, 51]);
+    expect(channel.posted[0]?.message.embed?.data.description).toMatch(/^200 CI vertes\n/);
+  });
+
+  it('journal : chaque contexte ne contient que des codes ou des compteurs, jamais de titre', async () => {
+    const at = Date.parse(BEFORE_MIDNIGHT);
+    const raw = JSON.stringify({
+      date: '2026-12-31',
+      dirty: true,
+      messageId: FIRST,
+      alerts: [{ ...pr(1, 'TITRE-SECRET'), at }, { title: 'TITRE-SECRET' }],
+    });
+    const state = new InMemoryStateStore({ [DAY_KEY]: raw });
+    const { daily, channel, clock, logger } = setup({ state, at: BEFORE_MIDNIGHT });
+    state.set = () => Promise.reject(failure('EACCES'));
+    channel.error = failure('ECONNRESET');
+    await daily.add(pr(2, 'TITRE-SECRET'));
+    await daily.sync();
+    await daily.notifyMainRed('octo-user/depot-secret');
+    clock.at = AFTER_MIDNIGHT;
+    await daily.sync();
+
+    // Tous les messages que ce service peut écrire, sauf la lecture illisible (testée plus haut).
+    expect(logger.entries.map((e) => e.message).sort()).toEqual(
+      [
+        "échec de l'archivage de l'encadré de la veille",
+        "échec de l'envoi dans le salon d'alertes",
+        "échec de l'écriture des alertes du jour",
+        'alertes de la veille effacées avant leur affichage',
+        'alertes du jour en partie illisibles',
+        "échec de la notification dans le salon d'alertes",
+      ].sort(),
+    );
+    for (const { context } of logger.entries) {
+      for (const [key, value] of Object.entries(context ?? {})) {
+        expect(key).toMatch(/^(code|count)$/);
+        expect(String(value)).toMatch(/^(EACCES|ECONNRESET|etat-invalide|\d+)$/);
+      }
+    }
+    expect(JSON.stringify(logger.entries)).not.toMatch(/secret/i);
+  });
+
   it('lecture refusée par le système : liste vide, avec son code', async () => {
     const state = new InMemoryStateStore();
     state.get = () => Promise.reject(failure('EACCES'));

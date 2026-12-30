@@ -1,6 +1,7 @@
 import { MessageFlags, type ButtonInteraction, type Interaction } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { Bot } from '../../src/core/Bot.js';
+import { parseAlertsCustomId } from '../../src/format/alerts.js';
 import { BotHealth } from '../../src/modules/BotHealth.js';
 import {
   ARCHIVED,
@@ -156,6 +157,25 @@ describe('CiPrAlerts : configuration', () => {
     [{ channelId: 'salon', repos: [REPO] }, 'ALERTS_CHANNEL_ID'],
   ])('start() refuse une config invalide (%j)', async (config, code) => {
     await expect(setup({ config }).alerts.start()).rejects.toMatchObject({ code });
+  });
+
+  it('start() efface les alertes de la veille, avant toute connexion', async () => {
+    const veille = {
+      date: '2026-12-30',
+      dirty: false,
+      alerts: [],
+      messageId: '900000000000000001',
+    };
+    const state = new InMemoryStateStore({ [DAY_KEY]: JSON.stringify(veille) });
+    const { alerts, channel } = setup({ state, ready: false });
+    await alerts.start();
+    expect(JSON.parse(state.values.get(DAY_KEY) ?? '')).toEqual({
+      date: '2026-12-31',
+      alerts: [],
+      dirty: false,
+      archive: '900000000000000001',
+    });
+    expect([channel.posted, channel.edited]).toEqual([[], []]);
   });
 
   it('start() accepte une config valide', async () => {
@@ -817,6 +837,21 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     expect(stored.length).toBeLessThan(600);
   });
 
+  it('journal : ni titre, ni commit, ni workflow, ni dépôt ; des codes et des compteurs', async () => {
+    const { channel, logger, pullRequests, poll } = await started();
+    pullRequests.open = { pullRequests: [pr(7, { title: 'TITRE-SECRET' })], truncated: false };
+    pullRequests.statuses.set(`${REPO}#7`, status(7));
+    const secret = { name: 'WORKFLOW-SECRET', head_commit: { message: 'COMMIT-SECRET' } };
+    await poll({ ...run(11, 'failure'), ...secret });
+    channel.error = new InvalidChannelError();
+    await poll({ ...run(12, 'success'), ...secret });
+    expect(logger.entries.length).toBeGreaterThanOrEqual(5);
+    for (const { context } of logger.entries) {
+      expect(Object.keys(context ?? {}).every((key) => key === 'code')).toBe(true);
+    }
+    expect(JSON.stringify(logger.entries)).not.toMatch(/secret|octo-user/i);
+  });
+
   it('PR à CI verte : modifie l’encadré, sans nouveau message', async () => {
     const { channel, pullRequests, poll } = await started();
     await poll(run(11, 'failure'));
@@ -933,6 +968,16 @@ describe('CiPrAlerts : boutons (#87)', () => {
       ]);
     }
     expect(channel.edited).toEqual([]);
+  });
+
+  it('date impossible (2026-13-45) : bien formée, donc « Ce récap est archivé. »', async () => {
+    const customId = 'ci-alerts:2026-13-45:1';
+    expect(parseAlertsCustomId(customId)).toEqual({ date: '2026-13-45', page: 1 });
+    const { channel, logger, click } = await withSixAlerts();
+    const interaction = await click(customId);
+    expect(interaction.followUps.map((r) => r.content)).toEqual(['Ce récap est archivé.']);
+    expect(channel.edited).toEqual([]);
+    expect(logger.byLevel('error')).toEqual([]);
   });
 
   it('après un redémarrage, les boutons de l’encadré du jour marchent', async () => {

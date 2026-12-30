@@ -1,3 +1,4 @@
+import { embedLength } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
   ALERTS_PER_PAGE,
@@ -133,6 +134,20 @@ describe('formatAlertsPage', () => {
     expect(description.length).toBeLessThan(4096);
     expect(title.length + description.length + (footer?.text.length ?? 0)).toBeLessThan(6000);
     expect(description.match(/\[Voir le run\]/g)).toHaveLength(5);
+  });
+
+  it('pire cas : dépôt de 140 caractères, titre et workflow de 120 caractères tous échappés', () => {
+    const repo = `${'o'.repeat(39)}/${'r'.repeat(100)}`;
+    const text = '\\*_~`|[]()<>#@-'.repeat(8);
+    expect([repo.length, text.length, safeLine(text).length]).toEqual([140, 120, 240]);
+    const alert = red({ repo, id: Number.MAX_SAFE_INTEGER, workflow: text, title: text });
+    const { embed } = formatAlertsPage(
+      Array.from({ length: MAX_ALERTS_PER_DAY }, () => alert),
+      PARIS,
+    );
+    expect(embed.description?.match(/\[Voir le run\]/g)).toHaveLength(ALERTS_PER_PAGE);
+    expect(embed.description?.length).toBeLessThan(4096);
+    expect(embedLength(embed)).toBeLessThan(6000);
   });
 
   it('titres de 120 caractères ordinaires : affichés en entier', () => {
