@@ -1,11 +1,20 @@
 import { MessageFlags, SlashCommandBuilder, type Message } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../../src/config.js';
-import { Bot, COMMAND_FAILED, COMMAND_FORBIDDEN, type BotDeps } from '../../src/core/Bot.js';
-import type { Module, SlashCommand } from '../../src/core/Module.js';
 import {
+  Bot,
+  BUTTON_FAILED,
+  BUTTON_FORBIDDEN,
+  COMMAND_FAILED,
+  COMMAND_FORBIDDEN,
+  type BotDeps,
+} from '../../src/core/Bot.js';
+import type { Module, ModuleButtons, SlashCommand } from '../../src/core/Module.js';
+import {
+  asButton,
   asInteraction,
   FakeClient,
+  fakeButtonInteraction,
   fakeCommandInteraction,
   fakeMessage,
 } from '../doubles/FakeClient.js';
@@ -597,5 +606,213 @@ describe('Bot : commandes slash', () => {
 
     expect(client.interactionListeners).toHaveLength(0);
     expect(client.application?.setCalls).toEqual([]);
+  });
+});
+
+describe('Bot : boutons', () => {
+  /** Suite du customId : ne doit jamais apparaître dans le journal. */
+  const REST = '2025-12-31:suite-privee';
+
+  /** Module à boutons ; par défaut, `handle` note le préfixe et le customId reçus. */
+  function buttons(prefix: string, calls: string[], handle?: ModuleButtons['handle']): Module {
+    return {
+      name: `module-${prefix}`,
+      buttons: {
+        prefix,
+        handle:
+          handle ??
+          (async (interaction) => {
+            await interaction.deferUpdate();
+            calls.push(`${prefix}<${interaction.customId}`);
+          }),
+      },
+    };
+  }
+
+  async function click(client: FakeClient, customId: string, userId = OWNER_ID, error?: Error) {
+    const interaction = fakeButtonInteraction({ customId, userId });
+    interaction.replyError = error;
+    client.emitInteraction(asButton(interaction));
+    await flush();
+    return interaction;
+  }
+
+  it('route le clic du propriétaire vers le module du préfixe, sans DISCORD_GUILD_ID', async () => {
+    const { client, bot, logger } = setup({ ownerUserId: OWNER_ID });
+    const calls: string[] = [];
+    bot.register(buttons('jour', calls));
+    // Un préfixe qui commence comme un autre ne prend pas ses clics.
+    bot.register(buttons('jour-2', calls));
+    await bot.start();
+    expect(client.interactionListeners).toHaveLength(1);
+
+    const interaction = await click(client, `jour-2:${REST}`);
+
+    expect(calls).toEqual([`jour-2<jour-2:${REST}`]);
+    expect(interaction.deferred).toBe(true);
+    expect(interaction.replies).toEqual([]);
+    expect(interaction.followUps).toEqual([]);
+    expect(JSON.stringify(logger.entries)).not.toContain(REST);
+  });
+
+  it.each([`jour:${REST}`, `inconnu:${REST}`, REST])(
+    'refuse le clic d’un autre utilisateur sans appeler le module (%s)',
+    async (customId) => {
+      const { client, bot, logger } = withCommands();
+      const calls: string[] = [];
+      bot.register(buttons('jour', calls));
+      await bot.start();
+
+      const interaction = await click(client, customId, OTHER_ID);
+
+      expect(calls).toEqual([]);
+      expect(interaction.replies).toEqual([ephemeral(BUTTON_FORBIDDEN)]);
+      expect(BUTTON_FORBIDDEN).toBe('Réservé au propriétaire du bot.');
+      expect(JSON.stringify(logger.entries)).not.toContain(OTHER_ID);
+      expect(JSON.stringify(logger.entries)).not.toContain('suite-privee');
+    },
+  );
+
+  it.each([
+    ['préfixe inconnu', `inconnu:${REST}`, 'inconnu'],
+    ['sans séparateur', 'jour', 'invalide'],
+    ['préfixe mal formé', `Jour privé:${REST}`, 'invalide'],
+    ['préfixe vide', `:${REST}`, 'invalide'],
+  ])('répond par un message générique : %s', async (_label, customId, prefix) => {
+    const { client, bot, logger } = withCommands();
+    const calls: string[] = [];
+    bot.register(buttons('jour', calls));
+    await bot.start();
+
+    const interaction = await click(client, customId);
+
+    expect(calls).toEqual([]);
+    expect(interaction.replies).toEqual([ephemeral(BUTTON_FAILED)]);
+    expect(logger.byLevel('warn')).toEqual([
+      expect.objectContaining({ message: 'bouton inconnu', context: { prefix } }),
+    ]);
+  });
+
+  it('erreur du module : réponse générique, journal avec module et code seulement', async () => {
+    const { client, bot, logger } = withCommands();
+    const failure = Object.assign(new Error('détail interne secret'), { code: 'E_TEST' });
+    bot.register(buttons('jour', [], () => Promise.reject(failure)));
+    await bot.start();
+
+    const interaction = await click(client, `jour:${REST}`);
+
+    expect(interaction.replies).toEqual([ephemeral(BUTTON_FAILED)]);
+    expect(logger.byLevel('error')).toEqual([
+      expect.objectContaining({
+        message: 'échec du bouton',
+        context: { module: 'module-jour', code: 'E_TEST' },
+      }),
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain('détail interne');
+    expect(JSON.stringify(logger.entries)).not.toContain(REST);
+  });
+
+  it('erreur après deferUpdate : la réponse générique part en followUp', async () => {
+    const { client, bot } = withCommands();
+    bot.register(
+      buttons('jour', [], async (interaction) => {
+        await interaction.deferUpdate();
+        throw new Error('après defer');
+      }),
+    );
+    await bot.start();
+
+    const interaction = await click(client, `jour:${REST}`);
+
+    expect(interaction.replies).toEqual([]);
+    expect(interaction.followUps).toEqual([ephemeral(BUTTON_FAILED)]);
+  });
+
+  it('deferUpdate trop tardif (plus de 3 s) : erreurs journalisées par code, le bot continue', async () => {
+    const { client, bot, logger } = withCommands();
+    const calls: string[] = [];
+    const reading: { finish?: () => void } = {};
+    const slowRead = new Promise<void>((resolve) => {
+      reading.finish = resolve;
+    });
+    bot.register(
+      buttons('lent', [], async (interaction) => {
+        await slowRead;
+        await interaction.deferUpdate();
+      }),
+    );
+    bot.register(buttons('jour', calls));
+    await bot.start();
+
+    // Passé 3 s, Discord répond « Unknown interaction » à deferUpdate comme à reply.
+    const expired = Object.assign(new Error('Unknown interaction'), { code: 10062 });
+    const late = await click(client, `lent:${REST}`, OWNER_ID, expired);
+    // Le Bot ne répond pas à la place du module, et le module lent ne bloque pas les autres clics.
+    expect(late.deferred).toBe(false);
+    await click(client, `jour:${REST}`);
+    expect(calls).toHaveLength(1);
+    expect(logger.byLevel('error')).toEqual([]);
+
+    reading.finish?.();
+    await flush();
+    expect(late.replies).toEqual([]);
+    expect(logger.byLevel('error')).toEqual([
+      expect.objectContaining({
+        message: 'échec du bouton',
+        context: { module: 'module-lent', code: '10062' },
+      }),
+      expect.objectContaining({
+        message: 'échec de la réponse à un clic',
+        context: { prefix: 'lent', error: 'Error [10062]' },
+      }),
+    ]);
+
+    await click(client, `jour:${REST}`);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('un module avec commande et boutons reçoit les deux', async () => {
+    const { client, bot } = withCommands();
+    const calls: string[] = [];
+    bot.register({ ...buttons('jour', calls), commands: [command('pr', calls)] });
+    await bot.start();
+
+    const slash = fakeCommandInteraction({ commandName: 'pr', userId: OWNER_ID });
+    client.emitInteraction(asInteraction(slash));
+    await click(client, `jour:${REST}`);
+
+    expect(calls).toEqual([`pr:${OWNER_ID}`, `jour<jour:${REST}`]);
+  });
+
+  it("ne route pas les boutons d'un module dont start() a échoué", async () => {
+    const { client, bot } = withCommands();
+    const calls: string[] = [];
+    bot.register({ ...buttons('jour', calls), start: () => Promise.reject(new Error('non')) });
+    bot.register(buttons('autre', calls));
+    await bot.start();
+
+    const interaction = await click(client, `jour:${REST}`);
+
+    expect(calls).toEqual([]);
+    expect(interaction.replies).toEqual([ephemeral(BUTTON_FAILED)]);
+  });
+
+  it('refuse au register un préfixe en double ou mal formé', () => {
+    const { bot } = withCommands();
+    bot.register(buttons('jour', []));
+    expect(() => {
+      bot.register({ ...buttons('jour', []), name: 'autre' });
+    }).toThrow('Préfixe de bouton déjà enregistré : jour');
+    for (const prefix of ['', 'a:b', 'Jour', 'a'.repeat(33)]) {
+      expect(() => {
+        bot.register(buttons(prefix, []));
+      }).toThrow('Préfixe de bouton invalide');
+    }
+  });
+
+  it('lève une ConfigError sans ownerUserId si un module a des boutons', async () => {
+    const { bot } = setup();
+    bot.register(buttons('jour', []));
+    await expect(bot.start()).rejects.toMatchObject({ code: 'OWNER_USER_ID' });
   });
 });

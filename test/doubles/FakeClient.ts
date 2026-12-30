@@ -1,4 +1,5 @@
 import type {
+  ButtonInteraction,
   ChatInputCommandInteraction,
   Interaction,
   InteractionReplyOptions,
@@ -73,35 +74,43 @@ export class FakeClient implements BotClient {
   }
 }
 
-/** Fausse commande slash : garde ses réponses ; `replied`/`deferred` suivent `reply`/`deferReply`. */
-export interface FakeCommandInteraction {
-  readonly commandName: string;
+/** Partie commune aux fausses interactions : garde les réponses et suit `replied`/`deferred`. */
+interface FakeInteraction {
   readonly user: { readonly id: string };
   replied: boolean;
   deferred: boolean;
   readonly replies: InteractionReplyOptions[];
   readonly followUps: InteractionReplyOptions[];
+  /** Fait échouer `reply`, et `deferUpdate` d'un bouton. */
   replyError: Error | undefined;
   isChatInputCommand(): boolean;
+  isButton(): boolean;
   reply(options: InteractionReplyOptions): Promise<void>;
   followUp(options: InteractionReplyOptions): Promise<void>;
+}
+
+/** Fausse commande slash. */
+export interface FakeCommandInteraction extends FakeInteraction {
+  readonly commandName: string;
   deferReply(): Promise<void>;
 }
 
-export function fakeCommandInteraction(fields: {
-  commandName: string;
-  userId: string;
-  chatInput?: boolean;
-}): FakeCommandInteraction {
-  const interaction: FakeCommandInteraction = {
-    commandName: fields.commandName,
-    user: { id: fields.userId },
+/** Faux clic de bouton. */
+export interface FakeButtonInteraction extends FakeInteraction {
+  readonly customId: string;
+  deferUpdate(): Promise<void>;
+}
+
+function fakeInteraction(userId: string, kind: 'command' | 'button' | 'other'): FakeInteraction {
+  const interaction: FakeInteraction = {
+    user: { id: userId },
     replied: false,
     deferred: false,
     replies: [],
     followUps: [],
     replyError: undefined,
-    isChatInputCommand: () => fields.chatInput ?? true,
+    isChatInputCommand: () => kind === 'command',
+    isButton: () => kind === 'button',
     reply: (options) => {
       if (interaction.replyError) return Promise.reject(interaction.replyError);
       interaction.replies.push(options);
@@ -112,17 +121,47 @@ export function fakeCommandInteraction(fields: {
       interaction.followUps.push(options);
       return Promise.resolve();
     },
-    deferReply: () => {
-      interaction.deferred = true;
-      return Promise.resolve();
-    },
   };
   return interaction;
+}
+
+export function fakeCommandInteraction(fields: {
+  commandName: string;
+  userId: string;
+  chatInput?: boolean;
+}): FakeCommandInteraction {
+  const base = fakeInteraction(fields.userId, (fields.chatInput ?? true) ? 'command' : 'other');
+  return Object.assign(base, {
+    commandName: fields.commandName,
+    deferReply: () => {
+      base.deferred = true;
+      return Promise.resolve();
+    },
+  });
+}
+
+export function fakeButtonInteraction(fields: {
+  customId: string;
+  userId: string;
+}): FakeButtonInteraction {
+  const base = fakeInteraction(fields.userId, 'button');
+  return Object.assign(base, {
+    customId: fields.customId,
+    deferUpdate: () => {
+      if (base.replyError) return Promise.reject(base.replyError);
+      base.deferred = true;
+      return Promise.resolve();
+    },
+  });
 }
 
 /** Le double vu comme une interaction discord.js (seules les propriétés lues existent). */
 export function asInteraction(interaction: FakeCommandInteraction): ChatInputCommandInteraction {
   return interaction as unknown as ChatInputCommandInteraction;
+}
+
+export function asButton(interaction: FakeButtonInteraction): ButtonInteraction {
+  return interaction as unknown as ButtonInteraction;
 }
 
 /** Faux message : seules les propriétés lues par les tests existent. */

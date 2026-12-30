@@ -41,7 +41,7 @@ Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonF
 2. `Bot.start()` : pour chaque module, appelle d'abord `start()` ; s'il échoue, le module est désactivé (journalisé « module <nom> désactivé », ni tâches, ni événements, pas de `stop()`) et les autres démarrent normalement ; s'il réussit, planifie ses `tasks` via `Scheduler` (nom `module:tâche`) et l'ajoute à la répartition. Ensuite, abonne une seule fois chaque événement Discord écouté par au moins un module actif (`ready` d'un module = événement discord.js `clientReady`), puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules actifs dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token, ownerUserId, guildId? }` ; `client` est l'interface `BotClient` que `Client` satisfait. Si un module a des commandes, `Bot.start()` exige `guildId` et `ownerUserId` (sinon `ConfigError`), puis enregistre toutes les commandes sur ce serveur en un appel. `main.ts` n'enregistre `PendingPrs` que si `DISCORD_GUILD_ID` est posé et la section github présente.
 3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
 4. Les fonctions de mise en forme sont pures (`src/format/*.ts`) et testées sans réseau.
-5. Commandes slash : le Bot vérifie que l'auteur est `OWNER_USER_ID` avant d'appeler le module (sinon réponse éphémère « Commande réservée »). Un module à commande répond d'abord par un `deferReply` éphémère, puis par `editReply` avec `allowedMentions: { parse: [] }` ; une erreur donne la réponse éphémère générique du Bot, sans détail.
+5. Commandes slash et boutons : le Bot vérifie que l'auteur est `OWNER_USER_ID` avant d'appeler le module (sinon réponse éphémère « Commande réservée »). Un module à commande répond d'abord par un `deferReply` éphémère, puis par `editReply` avec `allowedMentions: { parse: [] }` ; une erreur donne la réponse éphémère générique du Bot, sans détail. Un clic de bouton suit le même contrôle (refus : « Réservé au propriétaire du bot. »), puis va au module dont `buttons.prefix` ouvre le `customId` (`<préfixe>:<suite>`) ; seul le préfixe est journalisé. Le module fait `deferUpdate()` avant toute lecture : le Bot ne le fait pas à sa place, et passé 3 s Discord refuse toute réponse (code 10062 au journal, le bot continue). Des boutons exigent `ownerUserId`, pas `guildId`.
 6. Une erreur dans un module (gestionnaire d'événement, tâche, `start()` ou `stop()`) est journalisée avec le nom du module et celui de l'événement ou de la tâche ; les autres modules continuent. Le `Logger` n'accepte qu'un message et un contexte plat de scalaires (jamais d'objet Discord).
 
 Ajouter une fonctionnalité = une classe dans `src/modules/` qui implémente `Module`, sa section dans `Config` et `.env.example`, une ligne `bot.register(...)` dans `main.ts`. Aucun autre module n'est modifié.
@@ -92,7 +92,7 @@ src/
     Logger.ts                # interface Logger (info, warn, error, child) + ConsoleLogger (stdout/stderr → journald)
   services/
     OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
-    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi, visibilité pour @everyone)
+    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi, visibilité pour @everyone ; `post`/`edit` : encadré avec boutons, refusé si le salon n'est pas privé, droit Embed Links requis)
     PullRequestClient.ts     # interface + GitHubPullRequestClient (PR ouvertes, CI, relectures, PR fermées)
     DailyCounters.ts         # compteurs quotidiens du bilan de la semaine, sur StateStore
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
@@ -124,6 +124,7 @@ export interface Module {
   readonly events?: Partial<ModuleEvents>;      // { messageCreate(m: Message), ready() }, chacun → Promise<void>
   readonly tasks?: readonly ScheduledTask[];   // { name, cron, run(): Promise<void> }
   readonly commands?: readonly SlashCommand[]; // { data, execute(interaction) } : exige DISCORD_GUILD_ID
+  readonly buttons?: ModuleButtons;            // { prefix, handle(interaction) } : customId `<prefix>:<suite>`
   start?(): Promise<void>;
   stop?(): Promise<void>;
 }

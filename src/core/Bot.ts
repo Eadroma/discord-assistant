@@ -1,12 +1,13 @@
 import {
   MessageFlags,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Interaction,
   type InteractionReplyOptions,
   type Message,
 } from 'discord.js';
 import { ConfigError } from '../config.js';
-import { describeError, errorCode, type Logger } from './Logger.js';
+import { describeError, errorCode, type LogContext, type Logger } from './Logger.js';
 import type { Module, ModuleEventName, SlashCommand, SlashCommandData } from './Module.js';
 import type { ScheduledJob, Scheduler } from '../services/Scheduler.js';
 
@@ -36,7 +37,7 @@ export interface BotDeps {
   readonly scheduler: Scheduler;
   readonly logger: Logger;
   readonly token: string;
-  /** Seul utilisateur autorisé à lancer les commandes slash. Obligatoire si une commande existe. */
+  /** Seul utilisateur autorisé (commandes slash, boutons). Obligatoire si l'un des deux existe. */
   readonly ownerUserId?: string;
   /** Serveur où les commandes slash sont enregistrées. Obligatoire si une commande existe. */
   readonly guildId?: string;
@@ -46,6 +47,12 @@ export interface BotDeps {
 export const COMMAND_FORBIDDEN = 'Commande réservée';
 /** Réponse générique à une commande en échec ou inconnue : aucun détail interne. */
 export const COMMAND_FAILED = 'La commande a échoué.';
+/** Mêmes réponses pour un clic de bouton : auteur refusé, puis bouton en échec ou inconnu. */
+export const BUTTON_FORBIDDEN = 'Réservé au propriétaire du bot.';
+export const BUTTON_FAILED = "L'action a échoué.";
+
+/** Forme d'un préfixe de `customId` (voir `ModuleButtons.prefix`). */
+const BUTTON_PREFIX = /^[a-z][a-z0-9-]{0,31}$/;
 
 interface CommandRoute {
   readonly module: Module;
@@ -78,6 +85,8 @@ export class Bot {
   private readonly jobs: ScheduledJob[] = [];
   /** Commandes des modules actifs, par nom. */
   private readonly routes = new Map<string, CommandRoute>();
+  /** Modules actifs qui ont des boutons, par préfixe de `customId`. */
+  private readonly buttonRoutes = new Map<string, Module>();
   private state: BotState = 'idle';
 
   public constructor(deps: BotDeps) {
@@ -102,6 +111,15 @@ export class Bot {
       }
       taken.add(command.data.name);
     }
+    if (module.buttons !== undefined) {
+      const { prefix } = module.buttons;
+      if (!BUTTON_PREFIX.test(prefix)) {
+        throw new Error(`Préfixe de bouton invalide : module ${module.name}`);
+      }
+      if (this.modules.some((m) => m.buttons?.prefix === prefix)) {
+        throw new Error(`Préfixe de bouton déjà enregistré : ${prefix}`);
+      }
+    }
     this.modules.push(module);
   }
 
@@ -118,6 +136,9 @@ export class Bot {
       if (this.ownerUserId === undefined) {
         throw new ConfigError('OWNER_USER_ID', 'OWNER_USER_ID est requis par les commandes slash');
       }
+    }
+    if (this.ownerUserId === undefined && this.modules.some((m) => m.buttons !== undefined)) {
+      throw new ConfigError('OWNER_USER_ID', 'OWNER_USER_ID est requis par les boutons');
     }
     this.state = 'started';
 
@@ -137,6 +158,7 @@ export class Bot {
       for (const command of module.commands ?? []) {
         this.routes.set(command.data.name, { module, command });
       }
+      if (module.buttons !== undefined) this.buttonRoutes.set(module.buttons.prefix, module);
       this.active.push(module);
     }
 
@@ -145,7 +167,7 @@ export class Bot {
         void this.dispatch('messageCreate', (events) => events.messageCreate?.(message));
       });
     }
-    if (this.routes.size > 0) {
+    if (this.routes.size > 0 || this.buttonRoutes.size > 0) {
       this.client.on('interactionCreate', (interaction) => {
         this.handleInteraction(interaction).catch((error: unknown) => {
           this.logger.error("échec du traitement d'une interaction", {
@@ -231,22 +253,33 @@ export class Bot {
     }
   }
 
+  /** Seules les commandes slash et les clics de bouton sont traités ; le reste est ignoré. */
+  private async handleInteraction(interaction: Interaction): Promise<void> {
+    if (interaction.isChatInputCommand()) await this.handleCommand(interaction);
+    else if (interaction.isButton()) await this.handleButton(interaction);
+  }
+
+  private isOwner(interaction: Interaction): boolean {
+    return this.ownerUserId !== undefined && interaction.user.id === this.ownerUserId;
+  }
+
   /**
    * Route une commande slash vers son module. L'auteur est vérifié avant tout appel du module.
    * Une erreur reçoit une réponse générique et n'est journalisée que par son code.
    */
-  private async handleInteraction(interaction: Interaction): Promise<void> {
-    if (!interaction.isChatInputCommand()) return;
+  private async handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const command = interaction.commandName;
-    if (this.ownerUserId === undefined || interaction.user.id !== this.ownerUserId) {
+    const reply = (content: string) =>
+      this.replyEphemeral(interaction, content, 'échec de la réponse à une commande', { command });
+    if (!this.isOwner(interaction)) {
       this.logger.warn('commande refusée : auteur non autorisé', { command });
-      await this.replyEphemeral(interaction, COMMAND_FORBIDDEN);
+      await reply(COMMAND_FORBIDDEN);
       return;
     }
     const route = this.routes.get(command);
     if (route === undefined) {
       this.logger.warn('commande inconnue', { command });
-      await this.replyEphemeral(interaction, COMMAND_FAILED);
+      await reply(COMMAND_FAILED);
       return;
     }
     try {
@@ -257,14 +290,50 @@ export class Bot {
         command,
         code: errorCode(error) ?? 'erreur',
       });
-      await this.replyEphemeral(interaction, COMMAND_FAILED);
+      await reply(COMMAND_FAILED);
     }
   }
 
-  /** Réponse éphémère sans mention ; `followUp` si le module a déjà répondu ou différé. */
+  /**
+   * Route un clic vers le module dont le préfixe ouvre le `customId`, avec le même contrôle de
+   * l'auteur que les commandes. Le `customId` entier n'est jamais journalisé.
+   */
+  private async handleButton(interaction: ButtonInteraction): Promise<void> {
+    const prefix = buttonPrefix(interaction.customId);
+    const context = { prefix: prefix ?? 'invalide' };
+    const reply = (content: string) =>
+      this.replyEphemeral(interaction, content, 'échec de la réponse à un clic', context);
+    if (!this.isOwner(interaction)) {
+      this.logger.warn('clic refusé : auteur non autorisé', context);
+      await reply(BUTTON_FORBIDDEN);
+      return;
+    }
+    const module = prefix === undefined ? undefined : this.buttonRoutes.get(prefix);
+    if (module?.buttons === undefined) {
+      this.logger.warn('bouton inconnu', context);
+      await reply(BUTTON_FAILED);
+      return;
+    }
+    try {
+      await module.buttons.handle(interaction);
+    } catch (error) {
+      this.logger.error('échec du bouton', {
+        module: module.name,
+        code: errorCode(error) ?? 'erreur',
+      });
+      await reply(BUTTON_FAILED);
+    }
+  }
+
+  /**
+   * Réponse éphémère sans mention ; `followUp` si le module a déjà répondu ou différé. Un échec est
+   * journalisé avec `failure` et `context`, jamais levé.
+   */
   private async replyEphemeral(
-    interaction: ChatInputCommandInteraction,
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
     content: string,
+    failure: string,
+    context: LogContext,
   ): Promise<void> {
     const options: InteractionReplyOptions = {
       content,
@@ -275,10 +344,7 @@ export class Bot {
       if (interaction.replied || interaction.deferred) await interaction.followUp(options);
       else await interaction.reply(options);
     } catch (error) {
-      this.logger.error('échec de la réponse à une commande', {
-        command: interaction.commandName,
-        error: describeError(error),
-      });
+      this.logger.error(failure, { ...context, error: describeError(error) });
     }
   }
 
@@ -306,4 +372,14 @@ export class Bot {
       }),
     );
   }
+}
+
+/**
+ * Préfixe d'un `customId` de la forme `<préfixe>:<suite>`, `undefined` s'il n'a pas cette forme :
+ * sans séparateur, le « préfixe » serait le `customId` entier, qui n'a pas sa place au journal.
+ */
+function buttonPrefix(customId: string): string | undefined {
+  const end = customId.indexOf(':');
+  const prefix = customId.slice(0, Math.max(end, 0));
+  return BUTTON_PREFIX.test(prefix) ? prefix : undefined;
 }

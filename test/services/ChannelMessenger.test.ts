@@ -1,6 +1,9 @@
 import {
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   Client,
+  EmbedBuilder,
   OverwriteType,
   PermissionFlagsBits,
   PermissionsBitField,
@@ -10,6 +13,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DiscordChannelMessenger,
   InvalidChannelError,
+  InvalidMessageError,
+  PublicChannelError,
   type ChannelsClient,
 } from '../../src/services/ChannelMessenger.js';
 import { FakeChannelMessenger } from '../doubles/FakeChannelMessenger.js';
@@ -392,6 +397,188 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
     const { client, messenger } = withChannel(fakeChannel().channel);
     await expect(messenger.isPublic('../autre')).rejects.toBeInstanceOf(InvalidChannelError);
     expect(client.fetchedChannels).toEqual([]);
+  });
+});
+
+describe('DiscordChannelMessenger : post et edit (#86)', () => {
+  const MESSAGE_ID = '800000000000000008';
+  const GUILD_ID = '400000000000000004';
+  const { EmbedLinks } = PermissionFlagsBits;
+  const NO_MENTION = { parse: [] };
+
+  interface Payload {
+    readonly content?: string;
+    readonly embeds: readonly EmbedBuilder[];
+    readonly components: readonly { toJSON(): unknown }[];
+    readonly allowedMentions: unknown;
+  }
+
+  /** Salon de serveur qui garde ses messages : `edit` fusionne, comme le PATCH de Discord. */
+  function embedChannel(
+    options: {
+      readonly everyone?: readonly bigint[];
+      readonly everyoneRole?: boolean;
+      readonly granted?: readonly bigint[];
+      readonly error?: Error;
+    } = {},
+  ) {
+    const messages = new Map<string, Payload>();
+    const calls: string[] = [];
+    const everyone = { id: GUILD_ID };
+    const roles = (options.everyoneRole ?? true) ? [[GUILD_ID, everyone] as const] : [];
+    const channel = {
+      isTextBased: () => true,
+      isSendable: () => true,
+      isDMBased: () => false,
+      isThread: () => false,
+      guild: { id: GUILD_ID, roles: { cache: new Map(roles) } },
+      permissionsFor: (target: unknown) =>
+        new PermissionsBitField(
+          target === everyone
+            ? [...(options.everyone ?? [])]
+            : [...(options.granted ?? [ViewChannel, SendMessages, EmbedLinks])],
+        ),
+      send: (payload: Payload) => {
+        calls.push('send');
+        if (options.error) return Promise.reject(options.error);
+        messages.set(MESSAGE_ID, payload);
+        return Promise.resolve({ id: MESSAGE_ID });
+      },
+      messages: {
+        edit: (id: string, payload: Payload) => {
+          calls.push('edit');
+          if (options.error) return Promise.reject(options.error);
+          const current = messages.get(id);
+          if (!current) return Promise.reject(discordError(10008));
+          messages.set(id, { ...current, ...payload });
+          return Promise.resolve({ id });
+        },
+      },
+    };
+    const read = () => {
+      const message = messages.get(MESSAGE_ID);
+      return {
+        content: message?.content,
+        titles: message?.embeds.map((embed) => embed.data.title),
+        components: message?.components.map((row) => row.toJSON()),
+        allowedMentions: message?.allowedMentions,
+      };
+    };
+    return { ...withChannel(channel), messages, calls, read };
+  }
+
+  const embed = (title: string) => new EmbedBuilder().setTitle(title);
+  const button = (customId: string) =>
+    new ButtonBuilder().setCustomId(customId).setLabel(customId).setStyle(ButtonStyle.Secondary);
+  const row = (...ids: string[]) =>
+    expect.objectContaining({
+      components: ids.map((id) => expect.objectContaining({ custom_id: id }) as unknown),
+    }) as unknown;
+
+  it('poste, puis modifie le même message : encadré remplacé, boutons remplacés puis retirés', async () => {
+    const { messenger, messages, read } = embedChannel();
+
+    const id = await messenger.post(CHANNEL_ID, {
+      content: '@everyone texte',
+      embed: embed('un'),
+      buttons: [button('jour:1'), button('jour:2')],
+    });
+    expect(id).toBe(MESSAGE_ID);
+    expect(read()).toEqual({
+      content: '@everyone texte',
+      titles: ['un'],
+      components: [row('jour:1', 'jour:2')],
+      allowedMentions: NO_MENTION,
+    });
+
+    await messenger.edit(CHANNEL_ID, id, { embed: embed('deux'), buttons: [button('jour:3')] });
+    expect(read()).toMatchObject({ titles: ['deux'], components: [row('jour:3')] });
+
+    await messenger.edit(CHANNEL_ID, id, { embed: embed('trois'), buttons: [] });
+    expect(read()).toEqual({
+      content: '@everyone texte',
+      titles: ['trois'],
+      components: [],
+      allowedMentions: NO_MENTION,
+    });
+    expect(messages.size).toBe(1);
+  });
+
+  it('neutralise les mentions dans chaque appel, post comme edit', async () => {
+    const { messenger, messages } = embedChannel();
+    const id = await messenger.post(CHANNEL_ID, { embed: embed('un'), buttons: [] });
+    expect(messages.get(id)?.allowedMentions).toEqual(NO_MENTION);
+    expect(messages.get(id)).not.toHaveProperty('content');
+    // Remplacé pour prouver que edit renvoie bien le réglage lui-même.
+    messages.set(id, { embeds: [], components: [], allowedMentions: undefined });
+    await messenger.edit(CHANNEL_ID, id, { embed: embed('deux'), buttons: [] });
+    expect(messages.get(id)?.allowedMentions).toEqual(NO_MENTION);
+  });
+
+  const actions = [
+    [
+      'post',
+      (m: DiscordChannelMessenger, channelId: string) =>
+        m.post(channelId, { embed: embed('x'), buttons: [] }),
+    ],
+    [
+      'edit',
+      (m: DiscordChannelMessenger, channelId: string) =>
+        m.edit(channelId, MESSAGE_ID, { embed: embed('x'), buttons: [] }),
+    ],
+  ] as const;
+
+  describe.each(actions)('%s', (_name, act) => {
+    it('refuse un salon visible par @everyone, sans rien envoyer', async () => {
+      const { messenger, calls } = embedChannel({ everyone: [ViewChannel] });
+      const error = await act(messenger, CHANNEL_ID).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(PublicChannelError);
+      expect(error).toMatchObject({ code: 'salon-public', message: 'salon public' });
+      expect(calls).toEqual([]);
+    });
+
+    it.each([
+      ['visibilité illisible', { everyoneRole: false }],
+      ['sans Voir le salon', { granted: [SendMessages, EmbedLinks] }],
+      ['sans Envoyer des messages', { granted: [ViewChannel, EmbedLinks] }],
+      ['sans Intégrer des liens', { granted: [ViewChannel, SendMessages] }],
+    ] as const)('refuse un salon : %s', async (_label, options) => {
+      const { messenger, calls } = embedChannel(options);
+      await expect(act(messenger, CHANNEL_ID)).rejects.toBeInstanceOf(InvalidChannelError);
+      expect(calls).toEqual([]);
+    });
+
+    it('refuse un salon introuvable, hors d’un serveur, ou un id mal formé', async () => {
+      for (const channel of [null, fakeChannel({ dm: true }).channel]) {
+        const { messenger } = withChannel(channel);
+        await expect(act(messenger, CHANNEL_ID)).rejects.toBeInstanceOf(InvalidChannelError);
+      }
+      const { client, messenger } = embedChannel();
+      await expect(act(messenger, '../autre')).rejects.toBeInstanceOf(InvalidChannelError);
+      expect(client.fetchedChannels).toEqual([]);
+    });
+
+    it('traduit une erreur de droits de Discord, propage les autres', async () => {
+      const denied = embedChannel({ error: discordError(50013) });
+      await expect(act(denied.messenger, CHANNEL_ID)).rejects.toBeInstanceOf(InvalidChannelError);
+      const network = Object.assign(new Error('réseau'), { code: 'ECONNRESET' });
+      const down = embedChannel({ error: network });
+      await expect(act(down.messenger, CHANNEL_ID)).rejects.toBe(network);
+    });
+  });
+
+  it('edit : message supprimé ou id mal formé donne message-invalide, sans id', async () => {
+    const { client, messenger, calls } = embedChannel();
+    const message = { embed: embed('x'), buttons: [] };
+    await expect(messenger.edit(CHANNEL_ID, '../autre', message)).rejects.toBeInstanceOf(
+      InvalidMessageError,
+    );
+    expect(client.fetchedChannels).toEqual([]);
+
+    const error = await messenger.edit(CHANNEL_ID, MESSAGE_ID, message).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidMessageError);
+    expect(error).toMatchObject({ code: 'message-invalide', message: 'message invalide' });
+    expect(calls).toEqual(['edit']);
   });
 });
 
