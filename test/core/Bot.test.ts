@@ -10,6 +10,9 @@ import {
   fakeMessage,
 } from '../doubles/FakeClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
+import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
+import { DailyBriefing } from '../../src/modules/DailyBriefing.js';
 import { FakeScheduler } from '../doubles/FakeScheduler.js';
 
 const TOKEN = 'fake-token-for-tests';
@@ -340,6 +343,35 @@ describe('Bot : commandes slash', () => {
     expect(COMMAND_FORBIDDEN).toBe('Commande réservée');
     expect(logger.byLevel('warn')[0]?.context).toEqual({ command: 'pr' });
     expect(JSON.stringify(logger.entries)).not.toContain(OTHER_ID);
+  });
+
+  it('refuse /today à un autre utilisateur sans lire aucune source du briefing', async () => {
+    const { client, bot } = withCommands();
+    const github = new FakePullRequestClient();
+    const messenger = new FakeMessenger();
+    bot.register(
+      new DailyBriefing({
+        calendar: undefined,
+        github,
+        messenger,
+        counters: { sum: () => Promise.resolve({}) },
+        sites: false,
+        contacts: false,
+        commandsEnabled: true,
+        logger: new FakeLogger(),
+        timezone: 'Europe/Paris',
+        cron: '0 9 * * *',
+      }),
+    );
+    await bot.start();
+
+    const interaction = fakeCommandInteraction({ commandName: 'today', userId: OTHER_ID });
+    client.emitInteraction(asInteraction(interaction));
+    await flush();
+
+    expect(github.calls).toEqual([]);
+    expect(messenger.sent).toEqual([]);
+    expect(interaction.replies).toEqual([ephemeral(COMMAND_FORBIDDEN)]);
   });
 
   it('répond par un message générique à une erreur, journalisée par module et code seulement', async () => {

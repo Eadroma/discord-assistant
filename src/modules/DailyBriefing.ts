@@ -1,5 +1,5 @@
 import { MessageFlags, SlashCommandBuilder } from 'discord.js';
-import type { Logger } from '../core/Logger.js';
+import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask, SlashCommand } from '../core/Module.js';
 import { formatAgenda, localDate, longDate } from '../format/agenda.js';
 import { compactAgenda, formatCounters, formatOpenPrs } from '../format/briefing.js';
@@ -87,8 +87,12 @@ export class DailyBriefing implements Module {
   private async section(source: string, read: () => Promise<string>): Promise<string> {
     try {
       return await read();
-    } catch {
-      this.deps.logger.warn('rubrique du briefing indisponible', { source });
+    } catch (error) {
+      // Le code seulement : le message d'erreur peut citer un titre de PR ou d'événement.
+      this.deps.logger.warn('rubrique du briefing indisponible', {
+        source,
+        code: errorCode(error) ?? 'erreur',
+      });
       return `${source} · données indisponibles`;
     }
   }

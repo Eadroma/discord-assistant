@@ -91,8 +91,9 @@ export interface Config {
   readonly alerts: AlertsConfig | undefined;
   /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
   readonly incidents: IncidentsConfig;
-  /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github, contact ou sites est configuré. */
+  /** Briefing du matin (`BRIEFING_CRON`) : enregistré si calendar, github, contact ou sites est configuré. */
   readonly briefingCron: string;
+  /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github, contact ou sites est configuré. */
   readonly weekly: WeeklyConfig;
   /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
   readonly incomplete: readonly IncompleteSection[];

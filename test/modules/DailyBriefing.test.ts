@@ -7,6 +7,7 @@ import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
 
 function setup(commandsEnabled = true) {
+  const logger = new FakeLogger();
   const calendar = new FakeCalendarClient();
   const github = new FakePullRequestClient();
   const messenger = new FakeMessenger();
@@ -19,12 +20,12 @@ function setup(commandsEnabled = true) {
     contacts: true,
     sites: true,
     commandsEnabled,
-    logger: new FakeLogger(),
+    logger,
     timezone: 'Europe/Paris',
     cron: '0 9 * * *',
     now: () => new Date('2026-03-28T23:30:00Z'),
   });
-  return { calendar, github, messenger, sum, briefing };
+  return { calendar, github, messenger, sum, briefing, logger };
 }
 
 it('envoie le DM sans serveur et utilise le même jour local pour chaque source', async () => {
@@ -48,7 +49,7 @@ it('envoie le DM sans serveur et utilise le même jour local pour chaque source'
 });
 
 it('répond en éphémère malgré une panne et ne divulgue pas son détail', async () => {
-  const { github, messenger, briefing } = setup();
+  const { github, messenger, briefing, logger } = setup();
   github.error = new Error('détail confidentiel');
   const deferReply = vi.fn(),
     editReply = vi.fn<(reply: { content: string; allowedMentions: unknown }) => void>();
@@ -62,6 +63,8 @@ it('répond en éphémère malgré une panne et ne divulgue pas son détail', as
   expect(reply?.content).not.toContain('confidentiel');
   expect(reply?.content).toContain('2/3');
   expect(messenger.sent).toEqual([]);
+  expect(logger.byLevel('warn')[0]?.context).toEqual({ source: 'GitHub', code: 'erreur' });
+  expect(JSON.stringify(logger.entries)).not.toContain('confidentiel');
 });
 
 it('garde les compteurs et signale les résultats partiels dans un seul message', async () => {
