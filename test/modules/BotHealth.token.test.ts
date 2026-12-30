@@ -111,6 +111,25 @@ describe('BotHealth : expiration du jeton GitHub', () => {
     expect(first.messenger.sent).toHaveLength(1);
   });
 
+  it.each([
+    ['vide', ''],
+    ['faite d’espaces', ' '],
+    ['illisible (NaN)', 'abc'],
+  ])('valeur mémorisée %s : inconnue, un seul DM exact puis état réparé', async (_, stored) => {
+    const { health, messenger, state, at } = setup();
+    const key = `health:token-expiration:${EXPIRATION.toISOString()}`;
+    await state.set(key, stored);
+    // Hors seuil : une valeur inconnue ne déclenche rien.
+    await health.checkToken();
+    expect(messenger.sent).toEqual([]);
+
+    at(7);
+    await health.checkToken();
+    await health.checkToken();
+    expect(messenger.sent).toEqual([expect.stringContaining('expire dans 7 jours')]);
+    expect(await state.get(key)).toBe('7');
+  });
+
   it('jeton sans expiration : aucun DM', async () => {
     const { health, messenger } = setup({ tokenExpiration: () => Promise.resolve(null) });
     await health.checkToken();
