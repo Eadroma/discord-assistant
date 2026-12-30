@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 function check(body?: string): { status: number | null; output: string } {
-  const env = { PATH: process.env['PATH'], ...(body === undefined ? {} : { BODY: body }) };
+  const env = { PATH: process.env.PATH, ...(body === undefined ? {} : { BODY: body }) };
   const { status, stdout, stderr } = spawnSync('bash', [SCRIPT], { cwd, env, encoding: 'utf8' });
   return { status, output: stdout + stderr };
 }
