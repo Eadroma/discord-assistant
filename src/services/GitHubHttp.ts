@@ -34,7 +34,7 @@ const DEFAULT_ACCEPT = 'application/vnd.github+json';
 /** Réponses gardées au plus par instance (un passage de `CiPrAlerts` lit environ 45 chemins). */
 export const MAX_CACHE_ENTRIES = 200;
 /** Caractères gardés au plus par instance, tous corps confondus. */
-export const MAX_CACHE_CHARS = 10_000_000;
+export const MAX_CACHE_CHARS = 2_000_000;
 
 /**
  * Requêtes GET authentifiées vers l'API GitHub, partagées par les clients de `services/`.

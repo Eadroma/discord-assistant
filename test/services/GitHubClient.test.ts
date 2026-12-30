@@ -366,6 +366,33 @@ describe('GitHubRestClient', () => {
     ).toEqual(['https://github.com/octo/a/issues/3', 'https://github.com/octo/a/pull/4']);
   });
 
+  it('un html_url de github.com avec un caractère qui sortirait du lien donne le lien reconstruit', async () => {
+    const { github } = client((url) =>
+      url === eventsPath(1)
+        ? json([
+            event('IssuesEvent', '2026-12-25T10:00:00Z', {
+              action: 'opened',
+              issue: {
+                number: 3,
+                title: 'x',
+                html_url: 'https://github.com/octo/a/issues/3>[x](https://evil.example)',
+              },
+            }),
+            event('IssuesEvent', '2026-12-25T10:00:00Z', {
+              action: 'opened',
+              issue: { number: 5, title: 'z', html_url: 'https://github.com/octo/autre/issues/5' },
+            }),
+          ])
+        : json({}, 404),
+    );
+    const events = await github.listEventsSince(SINCE);
+    expect(events.map((e) => (e.kind === 'issue' ? e.url : ''))).toEqual([
+      'https://github.com/octo/a/issues/3',
+      // Lien sûr : gardé tel quel, pas reconstruit.
+      'https://github.com/octo/autre/issues/5',
+    ]);
+  });
+
   it.each([
     [401, '401'],
     [403, '403'],

@@ -132,6 +132,41 @@ describe('PendingPrs', () => {
     expect(description(edits[0])).toMatch(/et 5 autres$/);
   });
 
+  it('lit 5 statuts à la fois au plus, dans l’ordre d’affichage', async () => {
+    const { github, module, interaction, edits } = setup();
+    github.open = {
+      pullRequests: Array.from({ length: 12 }, (_, i) => openPr(i + 1)),
+      truncated: false,
+    };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let read = 0;
+    github.getPullRequestStatus = async (repo, number) => {
+      inFlight++;
+      read++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      // Les dernières demandées finissent les premières : l'ordre ne vient pas des réponses.
+      await new Promise<void>((resolve) => setTimeout(resolve, number));
+      inFlight--;
+      return {
+        repo,
+        number,
+        headSha: 'a'.repeat(40),
+        ci: 'success',
+        changesRequested: false,
+        reviewed: false,
+        openedAt: openPr(number).createdAt,
+      };
+    };
+    await module.execute(interaction);
+    expect(read).toBe(12);
+    expect(maxInFlight).toBe(5);
+    const lines = description(edits[0])?.split('\n') ?? [];
+    expect(lines.map((line) => /#(\d+)/.exec(line)?.[1])).toEqual(
+      Array.from({ length: 12 }, (_, i) => String(12 - i)),
+    );
+  });
+
   it('statut illisible : la ligne reste, le journal ne garde que des compteurs et le code', async () => {
     const { github, logger, module, interaction, edits } = setup();
     github.open = { pullRequests: [openPr(1, 'Titre secret')], truncated: false };

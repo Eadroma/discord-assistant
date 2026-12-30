@@ -309,6 +309,50 @@ describe('SiteMonitor', () => {
     expect(messenger.sent).toHaveLength(2);
   });
 
+  it('un DM « rétabli » raté deux fois de suite repart au succès suivant, une seule fois', async () => {
+    const { messenger, state, logger, pass } = setup();
+    await pass(500); // 08:00
+    await pass(500); // 08:05, DM « en panne »
+    const realSend = messenger.send.bind(messenger);
+    messenger.send = () => Promise.reject(Object.assign(new Error('x'), { code: 50007 }));
+    await pass(200); // 08:10, raté
+    await pass(200); // 08:15, raté encore
+    expect(messenger.sent).toHaveLength(1);
+    expect(logger.byLevel('error').map((e) => e.context)).toEqual([
+      { site: 'demo-a', code: '50007' },
+      { site: 'demo-a', code: '50007' },
+    ]);
+    // Le début de la panne signalée survit au second échec.
+    expect(JSON.parse(state.values.get(STATE_KEY) ?? '{}')).toEqual({
+      'demo-a': { failures: 0, alerted: false, recoveryPending: START.toISOString() },
+    });
+
+    messenger.send = realSend;
+    await pass(200); // 08:20, envoyé
+    await pass(200);
+    expect(messenger.sent.slice(1)).toEqual([
+      '**Site rétabli** : Démo A (`demo-a.eadroma.dev`)\nDurée de la panne : 20 min',
+    ]);
+  });
+
+  it.each(['pas une date', '', 42, null, {}])(
+    'recoveryPending illisible (%j) : ignoré, le reste de l’état est gardé',
+    async (recoveryPending) => {
+      const stored = { failures: 1, downSince: '2026-01-01T07:55:00.000Z', alerted: false };
+      const state = new InMemoryStateStore({
+        [STATE_KEY]: JSON.stringify({ 'demo-a': { ...stored, recoveryPending } }),
+      });
+      const { messenger, pass } = setup({ state });
+      // L'échec mémorisé compte, et aucune alerte n'est crue ouverte : le DM « en panne » part.
+      await pass(500);
+      expect(messenger.sent).toHaveLength(1);
+      expect(messenger.sent[0]).toContain('**Site en panne**');
+      expect(JSON.parse(state.values.get(STATE_KEY) ?? '{}')).toEqual({
+        'demo-a': { ...stored, failures: 2, alerted: true },
+      });
+    },
+  );
+
   it('sonde quand même une liste fraîche qui ne peut pas être mémorisée', async () => {
     const state = new InMemoryStateStore();
     const realSet = state.set.bind(state);

@@ -379,6 +379,32 @@ describe('listPullRequestsClosedBetween', () => {
     expect(pr?.commitsAfterFirstReview).toBe(0);
   });
 
+  it.each([
+    ['suivie d’une approbation : la première relecture est l’approbation', true, 1],
+    ['seule : aucune relecture', false, 0],
+  ])('relecture DISMISSED %s', async (_case, approved, expected) => {
+    const { prs } = closed([item(1, { closed_at: '2026-01-01T15:00:00Z' })], (url) => {
+      if (url.pathname.endsWith('/reviews')) {
+        return json([
+          { state: 'DISMISSED', submitted_at: '2026-01-01T10:30:00Z', user: { login: 'r' } },
+          ...(approved
+            ? [{ state: 'APPROVED', submitted_at: '2026-01-01T12:00:00Z', user: { login: 'r' } }]
+            : []),
+        ]);
+      }
+      if (url.pathname.endsWith('/commits')) {
+        return json(
+          ['2026-01-01T11:00:00Z', '2026-01-01T13:00:00Z'].map((d) => ({
+            commit: { committer: { date: d } },
+          })),
+        );
+      }
+      return undefined;
+    });
+    const [pr] = (await prs.listPullRequestsClosedBetween(FROM, TO)).pullRequests;
+    expect(pr?.commitsAfterFirstReview).toBe(expected);
+  });
+
   it('bornes avec millisecondes : recherche élargie à la seconde, filtre exact sur [from, to[', async () => {
     const from = new Date('2026-01-01T00:00:00.500Z');
     const to = new Date('2026-01-01T12:00:00.500Z');

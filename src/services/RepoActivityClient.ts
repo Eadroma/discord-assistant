@@ -1,5 +1,6 @@
 import type { Logger } from '../core/Logger.js';
 import { GitHubError, GitHubHttp, type FetchLike } from './GitHubHttp.js';
+import { GITHUB_URL } from './githubPatterns.js';
 
 /** Issue ou PR ouverte par un autre compte sur un dépôt public du propriétaire. */
 export interface OthersIssue {
@@ -57,8 +58,6 @@ const STAR_ACCEPT = 'application/vnd.github.star+json';
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 /** Nom de dépôt : refusé s'il vaut `.` ou `..` (il changerait le chemin de l'URL). */
 const REPO_NAME = /^(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
-/** Lien affiché : github.com en https, sans caractère qui sortirait du lien. */
-const GITHUB_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.\-/]+$/;
 const API_REPO = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)$/;
 
 /** Activité des autres sur les dépôts publics du propriétaire, en lecture seule, sur `GitHubHttp`. */

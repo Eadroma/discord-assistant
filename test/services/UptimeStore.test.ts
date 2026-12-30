@@ -189,6 +189,8 @@ describe('UpstashUptimeStore', () => {
   it.each([
     'http://base-factice.upstash.invalid',
     'https://utilisateur:secret@base-factice.upstash.invalid',
+    // Nom d'utilisateur seul, sans mot de passe.
+    'https://tok@x.upstash.io',
     'https://base-factice.upstash.invalid:8443',
     'https://base-factice.upstash.invalid/?token=secret',
     'https://base-factice.upstash.invalid/#x',
