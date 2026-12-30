@@ -96,7 +96,7 @@ describe('WeeklyReport', () => {
       [push('octo/alpha', 1), merged('octo/gamma', 9)],
     ];
     for (const [i, events] of week.entries()) await recapOn(ctx, 7 - i, events);
-    expect(ctx.recapMessenger.sent).toHaveLength(7);
+    expect(ctx.recapMessenger.embeds).toHaveLength(7);
 
     ctx.at(SUNDAY);
     await ctx.report.report();

@@ -46,8 +46,11 @@ describe('GitHubRecap', () => {
     ];
     await recap.tasks[0]?.run();
     expect(github.calls).toEqual([new Date('2026-12-24T20:00:00Z')]);
-    expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('**octo/alpha**');
+    // Un seul message : le résumé et l'embed, aucun texte simple en plus.
+    expect(messenger.sent).toEqual([]);
+    expect(messenger.embeds).toHaveLength(1);
+    expect(messenger.embeds[0]?.content).toBe('Récap GitHub : activité sur 1 dépôt');
+    expect(messenger.embeds[0]?.embed.fields.map((f) => f.name)).toEqual(['octo/alpha']);
   });
 
   it('journée vide : message court', async () => {
@@ -101,9 +104,10 @@ describe('GitHubRecap : activité des autres', () => {
     };
     await recap.sendRecap();
     expect(activity.calls).toEqual([new Date('2026-12-24T20:00:00Z')]);
-    expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('**Sur tes dépôts**');
-    expect(messenger.sent[0]).toContain('Étoile de etoile sur octo/demo');
+    expect(messenger.embeds).toHaveLength(1);
+    expect(messenger.embeds[0]?.embed.fields).toEqual([
+      { name: 'Étoiles et forks', value: '- octo/demo : 1 étoile' },
+    ]);
   });
 
   it('erreur de cette partie : le récap part sans la section, le journal ne garde que le code', async () => {
@@ -115,10 +119,24 @@ describe('GitHubRecap : activité des autres', () => {
       code: '502',
     });
     await recap.sendRecap();
-    expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('**octo/alpha**');
-    expect(messenger.sent[0]).not.toContain('Sur tes dépôts');
+    expect(messenger.embeds).toHaveLength(1);
+    expect(messenger.embeds[0]?.embed.fields.map((f) => f.name)).toEqual(['octo/alpha']);
     expect(logger.byLevel('warn')).toEqual([expect.objectContaining({ context: { code: '502' } })]);
+    expect(JSON.stringify(logger.entries)).not.toContain('prive');
+  });
+
+  it('embed refusé par Discord : une ligne de texte, le journal ne garde que le code', async () => {
+    const { github, messenger, logger, recap } = setup();
+    github.events = [
+      { kind: 'create', repo: 'octo/prive', createdAt: NOW, refType: 'repository', ref: undefined },
+    ];
+    messenger.sendEmbed = () =>
+      Promise.reject(Object.assign(new Error('Invalid Form Body octo/prive'), { code: 50035 }));
+    await recap.sendRecap();
+    expect(messenger.sent).toEqual(['Récap GitHub indisponible (embed)']);
+    expect(logger.byLevel('error')).toEqual([
+      expect.objectContaining({ message: 'récap GitHub non envoyé', context: { code: '50035' } }),
+    ]);
     expect(JSON.stringify(logger.entries)).not.toContain('prive');
   });
 
@@ -257,8 +275,8 @@ describe('GitHubRecap : compteurs du bilan de la semaine', () => {
       },
     });
     await recap.sendRecap();
-    expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('octo/prive');
+    expect(messenger.embeds).toHaveLength(1);
+    expect(messenger.embeds[0]?.embed.fields.map((f) => f.name)).toContain('octo/prive');
     expect(logger.byLevel('warn')[0]?.context).toEqual({ code: 'EIO' });
   });
 });

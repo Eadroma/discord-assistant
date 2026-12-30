@@ -5,7 +5,7 @@ const OWNER_ID = '100000000000000001';
 
 function fakeClient() {
   const fetched: string[] = [];
-  const sent: { content: string; allowedMentions: { parse: [] } }[] = [];
+  const sent: Parameters<Awaited<ReturnType<DmCapableClient['users']['fetch']>>['send']>[0][] = [];
   const client: DmCapableClient = {
     users: {
       fetch: (id) => {
@@ -42,5 +42,18 @@ describe('DiscordOwnerMessenger', () => {
     await messenger.send('');
     await messenger.send('  \n ');
     expect(fetched).toEqual([]);
+  });
+
+  it('sendEmbed : un seul message, avec résumé, embed et aucune mention résolue', async () => {
+    const { client, fetched, sent } = fakeClient();
+    const embed = { title: 'T', color: 0x5865f2, fields: [{ name: 'octo/a', value: '- x' }] };
+    await new DiscordOwnerMessenger({ client, ownerUserId: OWNER_ID }).sendEmbed(
+      '@everyone résumé',
+      embed,
+    );
+    expect(fetched).toEqual([OWNER_ID]);
+    expect(sent).toEqual([
+      { content: '@everyone résumé', embeds: [embed], allowedMentions: { parse: [] } },
+    ]);
   });
 });

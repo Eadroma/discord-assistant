@@ -6,20 +6,30 @@ import type {
   PullRequestEvent,
   PushEvent,
 } from '../services/GitHubClient.js';
-import type {
-  OthersActivity,
-  OthersIssue,
-  OthersRepoEvent,
-} from '../services/RepoActivityClient.js';
+import type { EmbedField, OwnerEmbed } from '../services/OwnerMessenger.js';
+import type { OthersActivity, OthersIssue } from '../services/RepoActivityClient.js';
 import { escapeMarkdown } from './markdown.js';
 
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
-const TITLE = '**Récap GitHub des dernières 24 h**';
+const TITLE = 'Récap GitHub des dernières 24 h';
 const MESSAGES_SHOWN = 3;
+/** Titres de PR et d'issues (ils portent le lien). */
 const MAX_TEXT = 120;
-/** Lignes affichées par catégorie de « Sur tes dépôts », puis « et N autres ». */
-export const MAX_OTHERS_LINES = 10;
-const OTHERS_TITLE = '**Sur tes dépôts**';
+/** Messages de commit : courts pour rester sur une ligne ou deux à 360 px. */
+const MAX_COMMIT_TEXT = 72;
+/** Couleur de l'embed : le bleu de Discord, celui du bot. */
+export const RECAP_COLOR = 0x5865f2;
+/** Limites Discord d'un embed (longueurs en unités UTF-16, comme Discord les compte). */
+export const EMBED_LIMITS = { fields: 25, fieldName: 256, fieldValue: 1024, total: 6000 } as const;
+const WATCH = 'À regarder';
+const STARS_FORKS = 'Étoiles et forks';
+const OTHER_REPOS = 'Autres dépôts';
+
+/** Récap prêt à envoyer : une ligne de résumé (aperçu de la notification) et un embed. */
+export interface RecapMessage {
+  readonly content: string;
+  readonly embed: OwnerEmbed;
+}
 
 /** DM court quand l'API GitHub ne répond pas : seulement le code (HTTP, `timeout`…). */
 export function formatGitHubUnavailable(code: string): string {
@@ -27,57 +37,128 @@ export function formatGitHubUnavailable(code: string): string {
 }
 
 /**
- * Récap groupé par dépôt (ordre alphabétique) : commits, PR, issues, créations. Puis, s'il y a au
- * moins une ligne, la section « Sur tes dépôts » (activité des autres comptes).
- * `events` va du plus récent au plus ancien. Peut dépasser 2000 caractères : l'OwnerMessenger découpe.
+ * Récap du soir (format A) : `À regarder` (PR et issues des autres), puis un champ par dépôt
+ * (ordre alphabétique), puis `Étoiles et forks` regroupés par dépôt. `undefined` si la journée
+ * est vide : l'appelant envoie alors {@link NO_GITHUB_ACTIVITY} en texte simple.
+ * `events` va du plus récent au plus ancien. Les limites Discord sont tenues par construction.
  */
-export function formatGitHubRecap(events: readonly GitHubEvent[], others?: OthersActivity): string {
-  const othersSection = others === undefined ? undefined : formatOthers(others);
-  if (events.length === 0 && othersSection === undefined) return NO_GITHUB_ACTIVITY;
+export function formatGitHubRecapEmbed(
+  events: readonly GitHubEvent[],
+  others?: OthersActivity,
+): RecapMessage | undefined {
+  const issues = others?.issues ?? [];
+  const starsForks = starsAndForks(others);
+  if (events.length === 0 && issues.length === 0 && starsForks.length === 0) return undefined;
 
   const byRepo = new Map<string, GitHubEvent[]>();
-  for (const event of events) {
-    const list = byRepo.get(event.repo) ?? [];
-    list.push(event);
-    byRepo.set(event.repo, list);
-  }
-
-  const sections = [...byRepo.keys()]
+  for (const event of events) byRepo.set(event.repo, [...(byRepo.get(event.repo) ?? []), event]);
+  const repoFields = [...byRepo.keys()]
     .sort((a, b) => a.localeCompare(b))
-    .map((repo) => {
-      const list = byRepo.get(repo) ?? [];
-      const lines = [
-        ...pushLines(list.filter((e): e is PushEvent => e.kind === 'push')),
-        ...list
-          .filter((e): e is PullRequestEvent => e.kind === 'pull_request')
-          .reverse()
-          .map(pullRequestLine),
-        ...list
-          .filter((e): e is IssueEvent => e.kind === 'issue')
-          .reverse()
-          .map(issueLine),
-        ...list
-          .filter((e): e is CreateEvent => e.kind === 'create')
-          .reverse()
-          .map(createLine),
-        ...deletedBranchLines(
-          list.filter((e): e is BranchDeletedEvent => e.kind === 'branch_deleted'),
-        ),
-      ];
-      return [`**${escapeMarkdown(repo)}**`, ...lines].join('\n');
-    });
+    .map((repo) => field(escapeMarkdown(repo), repoLines(byRepo.get(repo) ?? [])));
 
-  return [TITLE, ...sections, ...(othersSection === undefined ? [] : [othersSection])].join('\n\n');
+  const head = issues.length > 0 ? [field(WATCH, issues.map(othersIssueLine))] : [];
+  const tail = starsForks.length > 0 ? [field(STARS_FORKS, starsForks)] : [];
+  return {
+    content: summary(events, byRepo.size, issues.length, others),
+    embed: { title: TITLE, color: RECAP_COLOR, fields: fitFields(head, repoFields, tail) },
+  };
 }
 
-/** Section « Sur tes dépôts », ou `undefined` si elle n'a aucune ligne. */
-function formatOthers(others: OthersActivity): string | undefined {
-  const lines = [
-    ...capped(others.issues.map(othersIssueLine)),
-    ...capped(others.stars.map((star) => othersRepoLine('Étoile', star))),
-    ...capped(others.forks.map((fork) => othersRepoLine('Fork', fork))),
+/**
+ * Garde `head` et `tail`, et autant de dépôts que possible : au plus 25 champs et 6000 caractères.
+ * Les dépôts qui ne tiennent pas sont résumés dans un champ `Autres dépôts`.
+ */
+function fitFields(
+  head: readonly EmbedField[],
+  repos: readonly EmbedField[],
+  tail: readonly EmbedField[],
+): EmbedField[] {
+  for (let shown = repos.length; shown >= 0; shown--) {
+    const hidden = repos.length - shown;
+    const more =
+      hidden > 0 ? [field(OTHER_REPOS, [`${plural(hidden, 'dépôt', 'dépôts')} de plus`])] : [];
+    const fields = [...head, ...repos.slice(0, shown), ...more, ...tail];
+    if (fields.length <= EMBED_LIMITS.fields && embedLength(fields) <= EMBED_LIMITS.total) {
+      return fields;
+    }
+  }
+  return [...head, ...tail];
+}
+
+function embedLength(fields: readonly EmbedField[]): number {
+  return fields.reduce((sum, f) => sum + f.name.length + f.value.length, TITLE.length);
+}
+
+/** Un champ : nom coupé à 256, lignes gardées tant qu'elles tiennent dans 1024, puis « … et N autres ». */
+function field(name: string, lines: readonly string[]): EmbedField {
+  const shortName =
+    name.length > EMBED_LIMITS.fieldName ? `${name.slice(0, EMBED_LIMITS.fieldName - 1)}…` : name;
+  return { name: shortName, value: fitLines(lines, EMBED_LIMITS.fieldValue) };
+}
+
+/** Lignes entières seulement : un lien n'est jamais coupé. */
+function fitLines(lines: readonly string[], max: number): string {
+  for (let kept = lines.length; kept >= 0; kept--) {
+    const rest = lines.length - kept;
+    const value = [
+      ...lines.slice(0, kept),
+      ...(rest > 0 ? [`… et ${plural(rest, 'autre', 'autres')}`] : []),
+    ].join('\n');
+    if (value.length <= max) return value;
+  }
+  return '…';
+}
+
+/** Ligne de résumé : « Récap GitHub : 12 commits, 2 PR fusionnées sur 3 dépôts · 2 à regarder ». */
+function summary(
+  events: readonly GitHubEvent[],
+  repos: number,
+  watch: number,
+  others: OthersActivity | undefined,
+): string {
+  const commits = events.reduce(
+    (sum, e) => sum + (e.kind === 'push' ? (e.commits?.count ?? 0) : 0),
+    0,
+  );
+  const merged = events.filter((e) => e.kind === 'pull_request' && e.action === 'merged').length;
+  const counts = [
+    ...(commits > 0 ? [plural(commits, 'commit', 'commits')] : []),
+    ...(merged > 0 ? [plural(merged, 'PR fusionnée', 'PR fusionnées')] : []),
   ];
-  return lines.length === 0 ? undefined : [OTHERS_TITLE, ...lines].join('\n');
+  const where = plural(repos, 'dépôt', 'dépôts');
+  const parts = [
+    ...(repos === 0
+      ? []
+      : [counts.length > 0 ? `${counts.join(', ')} sur ${where}` : `activité sur ${where}`]),
+    ...(watch > 0 ? [`${String(watch)} à regarder`] : []),
+    ...((others?.stars.length ?? 0) > 0
+      ? [plural(others?.stars.length ?? 0, 'étoile', 'étoiles')]
+      : []),
+    ...((others?.forks.length ?? 0) > 0
+      ? [plural(others?.forks.length ?? 0, 'fork', 'forks')]
+      : []),
+  ];
+  return `Récap GitHub : ${parts.join(' · ')}`;
+}
+
+/** Lignes d'un dépôt : commits, PR, issues, créations, branches supprimées. */
+function repoLines(list: readonly GitHubEvent[]): string[] {
+  return [
+    ...pushLines(list.filter((e): e is PushEvent => e.kind === 'push')),
+    ...list
+      .filter((e): e is PullRequestEvent => e.kind === 'pull_request')
+      .reverse()
+      .map(pullRequestLine),
+    ...list
+      .filter((e): e is IssueEvent => e.kind === 'issue')
+      .reverse()
+      .map(issueLine),
+    ...list
+      .filter((e): e is CreateEvent => e.kind === 'create')
+      .reverse()
+      .map(createLine),
+    ...deletedBranchLines(list.filter((e): e is BranchDeletedEvent => e.kind === 'branch_deleted')),
+  ];
 }
 
 function othersIssueLine(issue: OthersIssue): string {
@@ -88,15 +169,27 @@ function othersIssueLine(issue: OthersIssue): string {
   );
 }
 
-function othersRepoLine(kind: 'Étoile' | 'Fork', event: OthersRepoEvent): string {
-  return `- ${kind} de ${escapeMarkdown(event.user)} sur ${escapeMarkdown(event.repo)}`;
-}
-
-/** Au plus `MAX_OTHERS_LINES` lignes, puis « et N autres ». */
-function capped(lines: readonly string[]): string[] {
-  if (lines.length <= MAX_OTHERS_LINES) return [...lines];
-  const rest = lines.length - MAX_OTHERS_LINES;
-  return [...lines.slice(0, MAX_OTHERS_LINES), `- et ${plural(rest, 'autre', 'autres')}`];
+/** Étoiles et forks regroupés par dépôt, sans les comptes : « - octo/a : 3 étoiles, 1 fork ». */
+function starsAndForks(others: OthersActivity | undefined): string[] {
+  if (others === undefined) return [];
+  const byRepo = new Map<string, { stars: number; forks: number }>();
+  const bump = (repo: string, key: 'stars' | 'forks') => {
+    const counts = byRepo.get(repo) ?? { stars: 0, forks: 0 };
+    counts[key]++;
+    byRepo.set(repo, counts);
+  };
+  for (const star of others.stars) bump(star.repo, 'stars');
+  for (const fork of others.forks) bump(fork.repo, 'forks');
+  return [...byRepo.keys()]
+    .sort((a, b) => a.localeCompare(b))
+    .map((repo) => {
+      const { stars, forks } = byRepo.get(repo) ?? { stars: 0, forks: 0 };
+      const parts = [
+        ...(stars > 0 ? [plural(stars, 'étoile', 'étoiles')] : []),
+        ...(forks > 0 ? [plural(forks, 'fork', 'forks')] : []),
+      ];
+      return `- ${escapeMarkdown(repo)} : ${parts.join(', ')}`;
+    });
 }
 
 function pushLines(pushes: readonly PushEvent[]): string[] {
@@ -115,8 +208,14 @@ function pushLines(pushes: readonly PushEvent[]): string[] {
     parts.push(`${plural(undetailed, 'push sans détail', 'pushs sans détail')} (${where})`);
   }
 
-  const messages = detailed.flatMap((p) => p.commits?.messages ?? []).slice(0, MESSAGES_SHOWN);
-  return [`- ${parts.join(', ')}`, ...messages.map((m) => `  - ${escapeMarkdown(truncate(m))}`)];
+  const messages = detailed
+    .flatMap((p) => p.commits?.messages ?? [])
+    .filter((m) => m.trim() !== '')
+    .slice(0, MESSAGES_SHOWN);
+  return [
+    `- ${parts.join(', ')}`,
+    ...messages.map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),
+  ];
 }
 
 const PR_ACTION = { opened: 'PR ouverte', closed: 'PR fermée', merged: 'PR fusionnée' } as const;
@@ -142,11 +241,18 @@ function deletedBranchLines(events: readonly BranchDeletedEvent[]): string[] {
   return branches.map((branch) => `- Branche supprimée : ${escapeMarkdown(branch)}`);
 }
 
-/** Lien masqué ; les chevrons empêchent l'aperçu (embed) de Discord. */
+/** URL de lien acceptée : github.com, sans espace, parenthèse ni chevron qui fermerait le lien. */
+const SAFE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.\-/]+$/;
+
+/**
+ * Lien masqué, sans chevrons : dans un champ d'embed, il n'y a pas d'aperçu à empêcher. Une URL
+ * hors de {@link SAFE_URL} donne le texte seul, sans lien.
+ */
 function link(number: number, title: string | undefined, url: string): string {
   const text = title === undefined ? `#${String(number)}` : `#${String(number)} ${title}`;
   // `://` coupé par une espace sans chasse : un titre ne crée pas de lien dans le texte du lien.
-  return `[${escapeMarkdown(truncate(text)).replace(/:\/\//g, ':\u200b//')}](<${url}>)`;
+  const label = escapeMarkdown(truncate(text)).replace(/:\/\//g, ':\u200b//');
+  return SAFE_URL.test(url) ? `[${label}](${url})` : label;
 }
 
 function plural(count: number, one: string, other: string): string {
@@ -155,8 +261,8 @@ function plural(count: number, one: string, other: string): string {
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-/** Coupe à `MAX_TEXT` graphèmes : un emoji n'est jamais coupé en deux. */
-function truncate(text: string): string {
+/** Coupe à `max` graphèmes : un emoji n'est jamais coupé en deux. */
+function truncate(text: string, max = MAX_TEXT): string {
   const parts = Array.from(graphemes.segment(text), (s) => s.segment);
-  return parts.length > MAX_TEXT ? `${parts.slice(0, MAX_TEXT - 1).join('')}…` : text;
+  return parts.length > max ? `${parts.slice(0, max - 1).join('')}…` : text;
 }
