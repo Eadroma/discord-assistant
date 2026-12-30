@@ -246,8 +246,12 @@ function changelogsByRepo(merged: readonly MergedPullRequest[]): Map<string, Rep
     byRepo.set(pr.repo, repo);
     repo.numbers.add(pr.number);
     // Dependabot : jamais sa description, qui cite les notes de version de la dépendance.
-    const changelog = pr.author === DEPENDABOT ? undefined : extractChangelog(pr.body);
-    if (pr.author === DEPENDABOT || (changelog !== undefined && isNoVisibleChange(changelog))) {
+    if (pr.author === DEPENDABOT) {
+      repo.quiet.add(pr.number);
+      continue;
+    }
+    const changelog = extractChangelog(pr.body);
+    if (changelog !== undefined && isNoVisibleChange(changelog)) {
       repo.quiet.add(pr.number);
       continue;
     }

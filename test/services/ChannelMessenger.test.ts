@@ -646,6 +646,22 @@ describe('DiscordChannelMessenger : post et edit (#86)', () => {
     expect(error).toMatchObject({ code: 'message-invalide', message: 'message invalide' });
     expect(calls).toEqual(['edit']);
   });
+
+  it.each([10008, 50005])('edit : le code Discord %i donne message-invalide', async (code) => {
+    const { messenger, calls } = embedChannel({ error: discordError(code) });
+    await expect(
+      messenger.edit(CHANNEL_ID, MESSAGE_ID, { embed: embed('x'), buttons: [] }),
+    ).rejects.toBeInstanceOf(InvalidMessageError);
+    expect(calls).toEqual(['edit']);
+  });
+
+  it('edit : un autre code Discord remonte tel quel', async () => {
+    const error = discordError(50035);
+    const { messenger } = embedChannel({ error });
+    await expect(
+      messenger.edit(CHANNEL_ID, MESSAGE_ID, { embed: embed('x'), buttons: [] }),
+    ).rejects.toBe(error);
+  });
 });
 
 describe('FakeChannelMessenger', () => {

@@ -54,7 +54,8 @@ export interface ChannelMessenger {
   /**
    * Remplace l'encadré et les boutons du message `messageId`, posté par le bot ; `buttons` vide
    * retire les boutons. Le texte au-dessus de l'encadré ne change pas. Mêmes contrôles que
-   * {@link post}, et {@link InvalidMessageError} si l'id est mal formé ou le message supprimé.
+   * {@link post}, et {@link InvalidMessageError} si l'id est mal formé, ou le message supprimé ou
+   * écrit par un autre auteur.
    */
   edit(channelId: string, messageId: string, message: EmbedMessage): Promise<void>;
 
@@ -99,7 +100,7 @@ export class PublicChannelError extends Error {
   }
 }
 
-/** Message à modifier introuvable (supprimé) ou id mal formé. Ni id, ni détail de Discord. */
+/** Message à modifier supprimé ou d'un autre auteur, ou id mal formé. Ni id, ni détail de Discord. */
 export class InvalidMessageError extends Error {
   public override readonly name = 'InvalidMessageError';
   public readonly code = 'message-invalide';
@@ -133,8 +134,11 @@ const SNOWFLAKE = /^\d{17,20}$/;
  */
 const INVALID_CHANNEL_CODES = new Set(['10003', '50001', '50013', '50083']);
 
-/** Unknown Message : le message à modifier a été supprimé. */
-const UNKNOWN_MESSAGE_CODE = '10008';
+/**
+ * Codes de l'API Discord qui veulent dire « ce message n'est pas modifiable » : Unknown Message
+ * (supprimé), Cannot edit a message authored by another user (l'id gardé est faux).
+ */
+const INVALID_MESSAGE_CODES = new Set(['10008', '50005']);
 
 /** Messages dans un salon. Aucune mention n'est résolue (`allowedMentions: { parse: [] }`). */
 export class DiscordChannelMessenger implements ChannelMessenger {
@@ -259,7 +263,7 @@ function payload({ embed, buttons }: EmbedMessage) {
 
 /**
  * Traduit une erreur Discord de {@link INVALID_CHANNEL_CODES} en {@link InvalidChannelError}, et
- * {@link UNKNOWN_MESSAGE_CODE} en {@link InvalidMessageError}.
+ * celle de {@link INVALID_MESSAGE_CODES} en {@link InvalidMessageError}.
  */
 async function translate<T>(call: () => Promise<T>): Promise<T> {
   try {
@@ -267,7 +271,7 @@ async function translate<T>(call: () => Promise<T>): Promise<T> {
   } catch (error) {
     const code = errorCode(error);
     if (code !== undefined && INVALID_CHANNEL_CODES.has(code)) throw new InvalidChannelError();
-    if (code === UNKNOWN_MESSAGE_CODE) throw new InvalidMessageError();
+    if (code !== undefined && INVALID_MESSAGE_CODES.has(code)) throw new InvalidMessageError();
     throw error;
   }
 }
