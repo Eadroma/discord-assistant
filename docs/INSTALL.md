@@ -65,7 +65,9 @@ Le bot vérifie à chaque démarrage que `@everyone` ne voit pas le salon (permi
 - `salon d'alertes public` : `@everyone` peut voir le salon. Refais le point 2.
 - `permissions du salon d'alertes illisibles` : salon introuvable, erreur de Discord, ou le bot n'a pas **Voir le salon**. Dans le doute, le bot n'écrit rien. Vérifie l'id et le point 3.
 
-Corrige, puis redémarre le service : le contrôle n'est fait qu'au démarrage. Il ne porte que sur `@everyone` : un autre rôle ou un membre ajouté au salon, ou un salon rendu public pendant que le bot tourne, n'est pas détecté. Refais donc le point 4 après chaque changement de permissions.
+Corrige, puis redémarre le service : le contrôle n'est fait qu'au démarrage. Un salon rendu public pendant que le bot tourne n'est pas détecté.
+
+**Aucun autre rôle que le tien et celui du bot ne doit avoir Voir le salon.** Le contrôle ne porte que sur `@everyone`. Par exemple, un rôle « Membre » qu'un bot d'accueil attribue à tous les membres rend le salon public s'il a **Voir le salon**, et le bot ne le détecte pas. Après chaque changement de permissions, refais le point 4 et relis la liste des rôles et des membres du salon.
 
 Sans **Envoyer des messages** sur ce salon, ou si **Voir le salon** est retiré après le démarrage, les alertes ne partent pas (elles restent à envoyer et repartent quand le droit est rendu), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
 

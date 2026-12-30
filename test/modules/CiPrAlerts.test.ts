@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BotHealth } from '../../src/modules/BotHealth.js';
 import {
   CiPrAlerts,
   MAX_PRS_PER_TICK,
@@ -11,6 +12,7 @@ import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestStatus } from '../../src/services/PullRequestClient.js';
 import { FakeChannelMessenger } from '../doubles/FakeChannelMessenger.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
+import { FakeMessenger } from '../doubles/FakeMessenger.js';
 import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
 import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
@@ -177,7 +179,6 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
   it('avant ready : aucun passage ni contrôle, puis actif', async () => {
     const { alerts, channel, github } = withPendingAlerts({ ready: false });
     await alerts.tick();
-    expect(await alerts.channelIssue()).toBeUndefined();
     expect(channel.visibilityChecks).toEqual([]);
     expect(github.paths).toEqual([]);
     await alerts.events.ready?.();
@@ -200,6 +201,23 @@ describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
     await Promise.all([ready, tick]);
     expect(github.paths).toEqual([]);
     expect(channel.sent).toEqual([]);
+  });
+
+  it('BotHealth.ready avant CiPrAlerts.ready : le DM signale quand même le salon public', async () => {
+    const { alerts, channel } = setup({ visibility: true, ready: false });
+    const messenger = new FakeMessenger();
+    const health = new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      alertsChannel: () => alerts.channelIssue(),
+      logger: new FakeLogger(),
+    });
+    await health.events.ready?.();
+    expect(messenger.sent).toEqual([expect.stringContaining("salon d'alertes public")]);
+    await alerts.events.ready?.();
+    expect(channel.visibilityChecks).toHaveLength(1);
+    expect(messenger.sent).toHaveLength(1);
   });
 
   it('contrôle une seule fois, même si ready revient', async () => {

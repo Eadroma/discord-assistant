@@ -277,6 +277,8 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
     readonly base: bigint;
     readonly overwrites?: readonly Overwrite[];
     readonly everyoneRole?: boolean;
+    /** `false` : le bot est absent du cache des membres du serveur. */
+    readonly botMember?: boolean;
     readonly thread?: boolean;
   }) {
     const client = new Client({ intents: [] });
@@ -296,7 +298,7 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
         ...((options.everyoneRole ?? true) ? [role(GUILD_ID, options.base)] : []),
         role(BOT_ROLE_ID, 0n),
       ],
-      members: [{ user: bot, roles: [BOT_ROLE_ID] }],
+      members: (options.botMember ?? true) ? [{ user: bot, roles: [BOT_ROLE_ID] }] : [],
       channels: [
         {
           id: parentId,
@@ -314,7 +316,8 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
         ? [{ id: CHANNEL_ID, type: ChannelType.PublicThread, name: 'fil', parent_id: parentId }]
         : [],
     });
-    client.user = client.users.cache.get(BOT_USER.id) as unknown as Client['user'];
+    const users = client.users as unknown as { _add(data: unknown): Client['user'] };
+    client.user = users._add(bot);
     return new DiscordChannelMessenger({ client });
   }
 
@@ -333,6 +336,7 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
       ViewChannel,
       [{ id: GUILD_ID, deny: SendMessages }, ALLOW_BOT],
     ],
+    ['@everyone administrateur, sans overwrite', Administrator, []],
     ['@everyone administrateur, malgré un refus', Administrator, [DENY_EVERYONE, ALLOW_BOT]],
   ] as const)('public : %s', async (_label, base, overwrites) => {
     await expect(guildSetup({ base, overwrites }).isPublic(CHANNEL_ID)).resolves.toBe(true);
@@ -351,6 +355,10 @@ describe('DiscordChannelMessenger.isPublic (#61)', () => {
 
   it.each([
     ['rôle @everyone absent du cache', { base: 0n, everyoneRole: false, overwrites: [ALLOW_BOT] }],
+    [
+      'bot absent du cache des membres',
+      { base: ViewChannel, botMember: false, overwrites: [DENY_EVERYONE, ALLOW_BOT] },
+    ],
     ['bot sans Voir le salon', { base: ViewChannel, overwrites: [DENY_EVERYONE] }],
   ] as const)('illisible : %s', async (_label, options) => {
     await expect(guildSetup(options).isPublic(CHANNEL_ID)).rejects.toBeInstanceOf(

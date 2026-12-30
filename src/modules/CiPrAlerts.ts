@@ -98,7 +98,7 @@ export class CiPrAlerts implements Module {
   private readonly channelId: string;
   private readonly repos: readonly string[];
   private readonly logger: Logger;
-  /** Contrôle du salon, lancé une seule fois par `ready` ; `undefined` avant. Ne rejette jamais. */
+  /** Contrôle du salon, lancé une seule fois par `channelIssue()`. Ne rejette jamais. */
   private channelCheck: Promise<ChannelIssue | undefined> | undefined;
   private running = false;
   /** Rang de la prochaine PR à lire (tour de rôle au-delà de {@link MAX_PRS_PER_TICK}). */
@@ -124,8 +124,7 @@ export class CiPrAlerts implements Module {
     this.logger = deps.logger;
     this.events = {
       ready: async () => {
-        this.channelCheck ??= this.checkChannel();
-        await this.channelCheck;
+        await this.channelIssue();
       },
     };
     this.tasks = [
@@ -156,10 +155,12 @@ export class CiPrAlerts implements Module {
   }
 
   /**
-   * Raison pour laquelle le module reste inactif, une fois le contrôle du salon terminé.
-   * `undefined` si le salon est privé, ou si `ready` n'est pas arrivé (`start()` en échec).
+   * Raison pour laquelle le module reste inactif, ou `undefined` si le salon est privé. Le premier
+   * appel lance le contrôle, les suivants en partagent le résultat : l'ordre des `ready` de ce
+   * module et de BotHealth n'a pas d'importance. À appeler une fois le client connecté.
    */
-  public async channelIssue(): Promise<ChannelIssue | undefined> {
+  public channelIssue(): Promise<ChannelIssue | undefined> {
+    this.channelCheck ??= this.checkChannel();
     return this.channelCheck;
   }
 
