@@ -1,19 +1,19 @@
 import type { GitHubConfig } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
-import { dayBounds, localDate } from '../format/agenda.js';
 import {
   formatGitHubRecapEmbed,
   formatGitHubUnavailable,
   NO_GITHUB_ACTIVITY,
-  type MergedPullRequest,
+  type MergedWindow,
   type RecapMessage,
 } from '../format/github.js';
 import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import { GitHubError, type GitHubClient, type GitHubEvent } from '../services/GitHubClient.js';
 import type { EmbedMessenger, OwnerMessenger } from '../services/OwnerMessenger.js';
-import type { PullRequestClient } from '../services/PullRequestClient.js';
+import type { ClosedPullRequest, PullRequestClient } from '../services/PullRequestClient.js';
 import type { OthersActivity, RepoActivityClient } from '../services/RepoActivityClient.js';
+import type { StateStore } from '../services/StateStore.js';
 
 export interface GitHubRecapDeps {
   readonly github: GitHubClient;
@@ -27,20 +27,27 @@ export interface GitHubRecapDeps {
   readonly now?: () => Date;
   /** Compteurs du bilan de la semaine (#31) ; absent = rien n'est compté. */
   readonly weekly?: { readonly counters: DailyCounters; readonly timezone: string } | undefined;
-  /** PR fusionnées du jour (fuseau `TZ`) et leur changelog (#74) ; absent = commits seulement. */
+  /**
+   * PR fusionnées depuis le dernier récap et leur changelog (#74), et l'état qui garde la date de ce
+   * récap ; absent = commits seulement.
+   */
   readonly changelog?:
     | {
         readonly pullRequests: Pick<PullRequestClient, 'listPullRequestsClosedBetween'>;
-        readonly timezone: string;
+        readonly state: StateStore;
       }
     | undefined;
 }
 
-const WINDOW_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Fenêtre des changelogs, au plus : après une longue panne, le récap reste lisible. */
+const MAX_WINDOW_MS = 7 * DAY_MS;
+/** Date ISO de la fin de la fenêtre du dernier récap envoyé ; rien d'autre. */
+export const LAST_SENT_KEY = 'githubRecap:lastSentAt';
 
 /**
  * Chaque jour (`GITHUB_RECAP_CRON`), envoie en DM l'activité GitHub des dernières 24 h, avec la
- * phrase « ## Changelog » des PR fusionnées depuis minuit.
+ * phrase « ## Changelog » des PR fusionnées depuis le dernier récap envoyé.
  */
 export class GitHubRecap implements Module {
   public readonly name = 'github-recap';
@@ -66,14 +73,16 @@ export class GitHubRecap implements Module {
 
   public async sendRecap(): Promise<void> {
     const now = this.now();
-    const since = new Date(now.getTime() - WINDOW_MS);
+    const since = new Date(now.getTime() - DAY_MS);
     let message: RecapMessage | undefined;
+    let merged: MergedWindow | undefined;
     try {
-      const [events, others, merged] = await Promise.all([
+      const [events, others, prs] = await Promise.all([
         this.github.listEventsSince(since),
         this.othersSince(since),
-        this.mergedToday(now),
+        this.mergedSinceLastRecap(now),
       ]);
+      merged = prs;
       message = formatGitHubRecapEmbed(events, others, merged);
       this.logger.info('récap GitHub prêt', { events: events.length });
       await this.count(events, others, now);
@@ -86,6 +95,7 @@ export class GitHubRecap implements Module {
     }
     if (message === undefined) {
       await this.messenger.send(NO_GITHUB_ACTIVITY);
+      await this.markSent(now, merged);
       return;
     }
     try {
@@ -94,7 +104,9 @@ export class GitHubRecap implements Module {
       // Embed refusé par Discord : le propriétaire voit la panne au lieu de ne rien recevoir.
       this.logger.error('récap GitHub non envoyé', { code: errorCode(error) ?? 'erreur' });
       await this.messenger.send(formatGitHubUnavailable('embed'));
+      return;
     }
+    await this.markSent(now, merged);
   }
 
   /**
@@ -136,25 +148,66 @@ export class GitHubRecap implements Module {
   }
 
   /**
-   * PR fusionnées dans la journée locale, de la plus ancienne à la plus récente. Liste vide si le
-   * client manque ou échoue : le récap montre alors les commits, comme sans changelog.
+   * PR fusionnées depuis le dernier récap envoyé, de la plus ancienne à la plus récente, ou
+   * `undefined` si le client manque ou échoue : le récap montre alors les commits seuls.
    */
-  private async mergedToday(now: Date): Promise<MergedPullRequest[]> {
-    if (this.changelog === undefined) return [];
-    const { pullRequests, timezone } = this.changelog;
+  private async mergedSinceLastRecap(now: Date): Promise<MergedWindow | undefined> {
+    if (this.changelog === undefined) return undefined;
+    const since = await this.windowStart(now, this.changelog.state);
+    // Une recherche par jour couvert : chacune lit 100 PR au plus.
+    const span = now.getTime() - since.getTime();
+    const days = Math.max(1, Math.round(span / DAY_MS));
+    const bound = (i: number): Date => new Date(since.getTime() + Math.round((span * i) / days));
+    const found: ClosedPullRequest[] = [];
+    let truncated = false;
     try {
-      const { timeMin, timeMax } = dayBounds(localDate(now, timezone), timezone);
-      const closed = await pullRequests.listPullRequestsClosedBetween(
-        new Date(timeMin),
-        new Date(timeMax),
-      );
-      return closed.pullRequests
-        .filter((pr) => pr.merged)
-        .sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+      for (let i = 0; i < days; i++) {
+        const result = await this.changelog.pullRequests.listPullRequestsClosedBetween(
+          bound(i),
+          bound(i + 1),
+          {
+            details: false,
+          },
+        );
+        found.push(...result.pullRequests);
+        truncated ||= result.truncated;
+      }
     } catch (error) {
       // Seul le code : ni dépôt, ni titre, ni URL.
       this.logger.warn('changelogs des PR omis', { code: errorCode(error) ?? 'erreur' });
-      return [];
+      return undefined;
+    }
+    return {
+      since,
+      truncated,
+      pullRequests: found
+        .filter((pr) => pr.merged)
+        .sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime()),
+    };
+  }
+
+  /** Date du dernier récap envoyé, 7 jours au plus ; 24 h sans date utilisable. */
+  private async windowStart(now: Date, state: StateStore): Promise<Date> {
+    let last = Number.NaN;
+    try {
+      last = Date.parse((await state.get(LAST_SENT_KEY)) ?? '');
+    } catch (error) {
+      this.logger.warn('date du dernier récap illisible', { code: errorCode(error) ?? 'erreur' });
+    }
+    if (Number.isNaN(last) || last >= now.getTime()) return new Date(now.getTime() - DAY_MS);
+    return new Date(Math.max(last, now.getTime() - MAX_WINDOW_MS));
+  }
+
+  /**
+   * Après un envoi réussi : la prochaine fenêtre commence où celle-ci s'arrête. Sans effet si les PR
+   * n'ont pas pu être lues : le récap suivant les reprend.
+   */
+  private async markSent(now: Date, merged: MergedWindow | undefined): Promise<void> {
+    if (this.changelog === undefined || merged === undefined) return;
+    try {
+      await this.changelog.state.set(LAST_SENT_KEY, now.toISOString());
+    } catch (error) {
+      this.logger.warn('date du récap non enregistrée', { code: errorCode(error) ?? 'erreur' });
     }
   }
 

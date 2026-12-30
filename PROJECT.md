@@ -24,7 +24,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | Module | Services reçus | Sortie |
 |---|---|---|
 | ContactNotifier | historique du salon, StateStore, DailyCounters | DM |
-| GitHubRecap | GitHubClient, RepoActivityClient, PullRequestClient (phrases « ## Changelog » des PR fusionnées du jour), DailyCounters | DM |
+| GitHubRecap | GitHubClient, RepoActivityClient, PullRequestClient (phrases « ## Changelog » des PR fusionnées depuis le dernier récap), StateStore, DailyCounters | DM |
 | DailyBriefing (`/today`) | CalendarClient, PullRequestClient, DailyCounters selon configuration | DM à 9 h (`BRIEFING_CRON`) et réponse éphémère avec `DISCORD_GUILD_ID` |
 | CalendarRecap | CalendarClient | DM |
 | DependabotAlerts | DependabotClient, StateStore | DM |
@@ -51,6 +51,7 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json`, jamais de contenu 
 | Clé | Module | Contenu |
 |---|---|---|
 | `lastContactMessageId` | ContactNotifier | id du dernier message traité |
+| `githubRecap:lastSentAt` | GitHubRecap | date du dernier récap envoyé (début de la prochaine fenêtre des changelogs) |
 | `dependabotSeenAlerts`, `dependabotLastError` | DependabotAlerts | alertes déjà signalées (`propriétaire/dépôt#n`), dernier code d'erreur |
 | `sites:list`, `sites:listState`, `sites:state` | SiteMonitor | liste des sites, échecs de sa lecture, état haut/bas |
 | `ciPrAlertsRuns`, `ciPrAlertsPrs` | CiPrAlerts | runs en échec et têtes de PR déjà signalés |
@@ -69,7 +70,7 @@ Le contenu des messages n'est jamais journalisé.
 | Runtime | Node.js LTS | 22 | ARM64 disponible sur Oracle A1 |
 | Discord | discord.js | 14 | référence, Gateway gérée (reconnexion) |
 | Planification | node-cron | dernière stable | option `timezone`, aucune infra |
-| GitHub | `fetch` natif | — | quelques GET REST (events sur 3 pages au plus, puis `compare` et `pulls`, 10 de chaque au plus), pas besoin d'Octokit |
+| GitHub | `fetch` natif | — | quelques GET REST (events sur 3 pages au plus, puis `compare` et `pulls`, 10 de chaque au plus, et `commits/{sha}/pulls` pour les commits affichés, 30 au plus), pas besoin d'Octokit |
 | Google Agenda | `@googleapis/calendar` + `google-auth-library` | dernière stable | client officiel, léger (pas `googleapis` complet) |
 | Tests | Vitest | dernière stable | comme le portfolio |
 | Lint / format | ESLint + typescript-eslint (`strictTypeChecked`) + Prettier | — | `--max-warnings 0`, `no-floating-promises`, `explicit-member-accessibility` |

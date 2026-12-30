@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NO_GITHUB_ACTIVITY } from '../../src/format/github.js';
-import { GitHubRecap } from '../../src/modules/GitHubRecap.js';
+import { GitHubRecap, LAST_SENT_KEY } from '../../src/modules/GitHubRecap.js';
 import { DailyCounters } from '../../src/services/DailyCounters.js';
 import { GitHubError, type GitHubEvent } from '../../src/services/GitHubClient.js';
 import type { ClosedPullRequest } from '../../src/services/PullRequestClient.js';
@@ -300,7 +300,12 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
     };
   }
 
-  function setupWithPrs(now = NOW, withClient = true) {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  function setupWithPrs({
+    last,
+    withClient = true,
+  }: { last?: string | undefined; withClient?: boolean } = {}) {
     const github = new FakeGitHubClient();
     github.events = [
       {
@@ -308,7 +313,7 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
         repo: 'octo/alpha',
         createdAt: NOW,
         branch: 'main',
-        commits: { count: 1, messages: ['fix: un'] },
+        commits: { count: 1, messages: ['fix: un'], outsidePr: [] },
       },
       {
         kind: 'pull_request',
@@ -323,34 +328,33 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
     const pullRequests = new FakePullRequestClient();
     const messenger = new FakeMessenger();
     const logger = new FakeLogger();
+    const state = new InMemoryStateStore(last === undefined ? {} : { [LAST_SENT_KEY]: last });
     const counters = new DailyCounters(new InMemoryStateStore());
-    const timezone = 'Europe/Paris';
+    const clock = { now: NOW };
     const recap = new GitHubRecap({
       github,
       messenger,
       config: { cron: '0 21 * * *' },
       logger,
-      now: () => now,
-      weekly: { counters, timezone },
-      changelog: withClient ? { pullRequests, timezone } : undefined,
+      now: () => clock.now,
+      weekly: { counters, timezone: 'Europe/Paris' },
+      changelog: withClient ? { pullRequests, state } : undefined,
     });
-    return { pullRequests, messenger, logger, counters, recap };
+    const sentText = (i: number): string => JSON.stringify(messenger.embeds[i]?.embed.fields);
+    return { github, pullRequests, messenger, logger, state, counters, clock, recap, sentText };
   }
 
-  it('lit la journée locale, garde les PR fusionnées, dans l’ordre des fusions', async () => {
+  it('garde les PR fusionnées, dans l’ordre des fusions ; compteurs inchangés', async () => {
     const { pullRequests, messenger, counters, recap } = setupWithPrs();
     pullRequests.closed = {
       pullRequests: [
-        pr(2),
-        pr(3, { merged: false }),
+        pr(2, { closedAt: new Date('2026-12-25T19:00:00Z') }),
+        pr(3, { merged: false, closedAt: new Date('2026-12-25T18:00:00Z') }),
         pr(1, { closedAt: new Date('2026-12-25T08:00:00Z') }),
       ],
       truncated: false,
     };
     await recap.sendRecap();
-    expect(pullRequests.calls).toEqual([
-      'closed:2026-12-24T23:00:00.000Z..2026-12-25T23:00:00.000Z',
-    ]);
     expect(messenger.embeds[0]?.embed.fields).toEqual([
       {
         name: 'octo/alpha',
@@ -372,23 +376,137 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
     });
   });
 
-  it('un jour de changement d’heure dure 25 h', async () => {
-    const { pullRequests, recap } = setupWithPrs(new Date('2026-10-25T20:00:00Z'));
+  it('pas de date enregistrée ou date inutilisable : 24 h, sans lire le détail des PR', async () => {
+    for (const last of [undefined, 'pas une date', '2027-01-01T00:00:00.000Z']) {
+      const { pullRequests, state, recap } = setupWithPrs({ last });
+      await recap.sendRecap();
+      expect(pullRequests.calls).toEqual([
+        'closed:2026-12-24T20:00:00.000Z..2026-12-25T20:00:00.000Z:sans-détail',
+      ]);
+      // Une date seulement.
+      expect(state.writes).toEqual([[LAST_SENT_KEY, '2026-12-25T20:00:00.000Z']]);
+    }
+  });
+
+  it('PR fusionnée à 22 h : au récap suivant, et une seule fois', async () => {
+    const { github, pullRequests, clock, recap, sentText } = setupWithPrs();
+    pullRequests.closed = {
+      pullRequests: [pr(9, { closedAt: new Date('2026-12-25T21:00:00Z') })], // 22 h à Paris
+      truncated: false,
+    };
     await recap.sendRecap();
-    expect(pullRequests.calls).toEqual([
-      'closed:2026-10-24T22:00:00.000Z..2026-10-25T23:00:00.000Z',
+    // Au troisième récap, l'événement est encore dans les 24 h (récap avancé) mais déjà raconté.
+    github.events = [
+      ...github.events.slice(0, 1),
+      {
+        kind: 'pull_request',
+        repo: 'octo/alpha',
+        createdAt: new Date('2026-12-25T21:00:00Z'),
+        action: 'merged',
+        number: 9,
+        title: 'Titre 9',
+        url: 'https://github.com/octo/alpha/pull/9',
+      },
+    ];
+    clock.now = new Date(NOW.getTime() + DAY_MS);
+    await recap.sendRecap();
+    clock.now = new Date(NOW.getTime() + DAY_MS + 30 * 60_000);
+    await recap.sendRecap();
+    expect([0, 1, 2].map((i) => sentText(i).match(/#9/g)?.length ?? 0)).toEqual([0, 1, 0]);
+    expect(sentText(1)).toContain('Phrase 9.');
+  });
+
+  it('deux récaps manqués : le suivant couvre toute la période', async () => {
+    const { pullRequests, recap, sentText } = setupWithPrs({ last: '2026-12-22T20:00:00.000Z' });
+    pullRequests.closed = {
+      pullRequests: [
+        pr(6, { closedAt: new Date('2026-12-22T19:59:59Z') }),
+        pr(7, { closedAt: new Date('2026-12-22T20:00:00Z') }),
+        pr(8, { closedAt: new Date('2026-12-24T12:00:00Z') }),
+      ],
+      truncated: false,
+    };
+    await recap.sendRecap();
+    expect(sentText(0)).toMatch(/Phrase 7\..*Phrase 8\./);
+    expect(sentText(0)).not.toContain('Phrase 6.');
+    expect(pullRequests.calls).toHaveLength(3); // une recherche par jour
+  });
+
+  it('plafond de 7 jours', async () => {
+    const { pullRequests, recap, sentText } = setupWithPrs({ last: '2026-11-01T20:00:00.000Z' });
+    pullRequests.closed = {
+      pullRequests: [
+        pr(6, { closedAt: new Date('2026-12-18T19:59:59Z') }),
+        pr(7, { closedAt: new Date('2026-12-18T20:00:00Z') }),
+      ],
+      truncated: false,
+    };
+    await recap.sendRecap();
+    expect(pullRequests.calls).toHaveLength(7);
+    expect(pullRequests.calls[0]).toContain('closed:2026-12-18T20:00:00.000Z..');
+    expect(sentText(0)).toContain('Phrase 7.');
+    expect(sentText(0)).not.toContain('Phrase 6.');
+  });
+
+  it('envoi raté : la date n’avance pas', async () => {
+    const last = '2026-12-24T20:00:00.000Z';
+    // Embed refusé, texte d'erreur envoyé.
+    const refused = setupWithPrs({ last });
+    refused.messenger.sendEmbed = () => Promise.reject(new Error('refusé'));
+    await refused.recap.sendRecap();
+    // API GitHub indisponible.
+    const down = setupWithPrs({ last });
+    down.github.error = new GitHubError('503');
+    await down.recap.sendRecap();
+    // DM impossible, journée vide.
+    const closed = setupWithPrs({ last });
+    closed.github.events = [];
+    closed.messenger.send = () => Promise.reject(new Error('DM fermés'));
+    await expect(closed.recap.sendRecap()).rejects.toThrow('DM fermés');
+    for (const { state } of [refused, down, closed]) {
+      expect(state.writes).toEqual([]);
+      expect(state.values.get(LAST_SENT_KEY)).toBe(last);
+    }
+  });
+
+  it('journée vide envoyée : la date avance', async () => {
+    const { github, messenger, state, recap } = setupWithPrs();
+    github.events = [];
+    await recap.sendRecap();
+    expect(messenger.sent).toEqual([NO_GITHUB_ACTIVITY]);
+    expect(state.values.get(LAST_SENT_KEY)).toBe(NOW.toISOString());
+  });
+
+  it('état illisible ou non inscriptible : le récap part, codes seuls au journal', async () => {
+    const { state, messenger, logger, recap } = setupWithPrs();
+    const failure = () => Promise.reject(Object.assign(new Error('/chemin'), { code: 'EIO' }));
+    state.get = failure;
+    state.set = failure;
+    await recap.sendRecap();
+    expect(messenger.embeds).toHaveLength(1);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { code: 'EIO' },
+      { code: 'EIO' },
     ]);
   });
 
-  it('lecture des PR en échec : récap identique à celui sans changelog, code seul au journal', async () => {
+  it('recherche incomplète : le récap le dit', async () => {
+    const { pullRequests, recap, sentText } = setupWithPrs();
+    pullRequests.closed = { pullRequests: [], truncated: true };
+    await recap.sendRecap();
+    expect(sentText(0)).toContain('Liste incomplète');
+  });
+
+  it('lecture des PR en échec : récap des commits seul, la date n’avance pas', async () => {
     const failing = setupWithPrs();
     failing.pullRequests.error = Object.assign(new Error('octo/prive'), { code: '403' });
     await failing.recap.sendRecap();
-    const without = setupWithPrs(NOW, false);
+    const without = setupWithPrs({ withClient: false });
     await without.recap.sendRecap();
     expect(failing.messenger.embeds).toHaveLength(1);
     expect(failing.messenger.embeds).toEqual(without.messenger.embeds);
     expect(failing.messenger.sent).toEqual([]);
+    expect(failing.state.writes).toEqual([]);
     expect(failing.logger.byLevel('warn')).toEqual([
       expect.objectContaining({ message: 'changelogs des PR omis', context: { code: '403' } }),
     ]);

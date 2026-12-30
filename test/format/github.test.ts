@@ -31,8 +31,9 @@ function recap(
   events: readonly GitHubEvent[],
   others?: OthersActivity,
   merged?: readonly MergedPullRequest[],
+  since = new Date(0),
 ): RecapMessage {
-  const message = formatGitHubRecapEmbed(events, others, merged);
+  const message = formatGitHubRecapEmbed(events, others, merged && { since, pullRequests: merged });
   if (message === undefined) throw new Error('récap vide');
   return message;
 }
@@ -424,7 +425,7 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     repo: 'octo/a',
     createdAt: at,
     branch: 'main',
-    commits: { count: 2, messages: ['fix: un', 'fix: deux'] },
+    commits: { count: 2, messages: ['fix: un', 'fix: deux'], outsidePr: [] },
   };
   function prEvent(number: number, action: 'opened' | 'merged', repo = 'octo/a'): GitHubEvent {
     const url = `https://github.com/${repo}/pull/${String(number)}`;
@@ -439,8 +440,8 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     expect(value(message, 'octo/a')).toBe(
       [
         '- Le récap montre une phrase par PR. ([\\#5](https://github.com/octo/a/pull/5))',
-        '- 2 commits',
         '- PR ouverte : [\\#6 Titre](https://github.com/octo/a/pull/6)',
+        '- 2 commits',
       ].join('\n'),
     );
     expect(message.content).toBe(recap(events).content);
@@ -449,27 +450,127 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
   it.each([
     ['absente', '## Quoi\nX'],
     ['vide', changelog('<!-- aide -->')],
-  ])('section %s : titre « (sans changelog) », les titres de commit restent', (_name, body) => {
+  ])('section %s : titre « (sans changelog) »', (_name, body) => {
     expect(value(recap([push], undefined, [pr(5, body)]), 'octo/a')).toBe(
-      [
-        '- Titre 5 (sans changelog) ([\\#5](https://github.com/octo/a/pull/5))',
-        '- 2 commits',
-        '  - fix: un',
-        '  - fix: deux',
-      ].join('\n'),
+      ['- Titre 5 (sans changelog) ([\\#5](https://github.com/octo/a/pull/5))', '- 2 commits'].join(
+        '\n',
+      ),
     );
   });
 
-  it('« Aucun changement visible » : la PR n’apparaît pas, elle reste comptée', () => {
-    const merged = [pr(5, changelog('aucun changement VISIBLE.'))];
-    const message = recap([push, prEvent(5, 'merged')], undefined, merged);
-    expect(value(message, 'octo/a')).toBe('- 2 commits\n  - fix: un\n  - fix: deux');
-    expect(message.content).toBe('Récap GitHub : 2 commits, 1 PR fusionnée sur 1 dépôt');
-    // Rien d'autre dans le dépôt : pas de champ vide, que Discord refuserait.
-    const alone = recap([prEvent(5, 'merged')], undefined, merged);
-    expect(alone.embed.fields).toEqual([]);
-    expect(alone.content).toBe('Récap GitHub : 1 PR fusionnée sur 1 dépôt');
-    expect(formatGitHubRecapEmbed([], undefined, merged)).toBeUndefined();
+  const quiet = changelog('aucun changement VISIBLE.');
+
+  it('seulement des PR sans changement visible : une ligne, sans titre de commit', () => {
+    const direct: GitHubEvent = {
+      ...push,
+      commits: { count: 2, messages: ['fix: un', 'hors PR'], outsidePr: ['hors PR'] },
+    };
+    const merged = [pr(5, quiet), pr(6, quiet)];
+    const message = recap([direct, prEvent(5, 'merged'), prEvent(6, 'merged')], undefined, merged);
+    expect(value(message, 'octo/a')).toBe('Aucun changement visible (2 PR)\n- 2 commits');
+    expect(message.content).toBe(
+      'Récap GitHub : 2 commits, 2 PR fusionnées, dont 2 sans changement visible, sur 1 dépôt',
+    );
+    // Seule activité du jour, avec ou sans événement : l'embed n'est pas réduit à son titre.
+    for (const events of [[prEvent(5, 'merged')], []]) {
+      expect(recap(events, undefined, [pr(5, quiet)]).embed.fields).toEqual([
+        { name: 'octo/a', value: 'Aucun changement visible (1 PR)' },
+      ]);
+    }
+  });
+
+  it('phrases et PR sans changement visible : « + N sans changement visible »', () => {
+    const merged = [
+      pr(1, changelog('Une.')),
+      pr(2, quiet),
+      pr(3, changelog('Trois.')),
+      pr(4, quiet),
+    ];
+    const events = [push, ...[1, 2, 3, 4].map((n) => prEvent(n, 'merged'))];
+    const message = recap(events, undefined, merged);
+    expect(value(message, 'octo/a')).toBe(
+      [
+        '- Une. ([\\#1](https://github.com/octo/a/pull/1))',
+        '- Trois. ([\\#3](https://github.com/octo/a/pull/3))',
+        '+ 2 sans changement visible',
+        '- 2 commits',
+      ].join('\n'),
+    );
+    expect(message.content).toBe(
+      'Récap GitHub : 2 commits, 4 PR fusionnées, dont 2 sans changement visible, sur 1 dépôt',
+    );
+  });
+
+  it('commits hors PR : ils gardent leurs titres, avec ou sans phrase dans le dépôt', () => {
+    const mixed: GitHubEvent = {
+      ...push,
+      commits: { count: 3, messages: ['fix: un', 'chore: direct'], outsidePr: ['chore: direct'] },
+    };
+    expect(value(recap([mixed], undefined, [pr(1, changelog('Une.'))]), 'octo/a')).toBe(
+      [
+        '- Une. ([\\#1](https://github.com/octo/a/pull/1))',
+        '- 3 commits',
+        '  - chore: direct',
+      ].join('\n'),
+    );
+    expect(value(recap([mixed], undefined, []), 'octo/a')).toBe('- 3 commits\n  - chore: direct');
+    // PR illisibles : tous les titres, comme avant.
+    expect(value(recap([mixed]), 'octo/a')).toBe('- 3 commits\n  - fix: un\n  - chore: direct');
+  });
+
+  it('une PR n’apparaît qu’une fois, même si les deux fenêtres diffèrent', () => {
+    const since = new Date(at.getTime() - 60_000);
+    const old = { ...prEvent(4, 'merged'), createdAt: new Date(since.getTime() - 1) };
+    const events = [prEvent(5, 'merged'), prEvent(5, 'opened'), old, push];
+    for (const body of [changelog('Une phrase.'), '', quiet]) {
+      const text = value(recap(events, undefined, [pr(5, body)], since), 'octo/a') ?? '';
+      expect(text).not.toContain('PR fusionnée');
+      expect(text.match(/#5/g)?.length ?? 0).toBe(body === quiet ? 0 : 1);
+      // Fusion antérieure à la fenêtre : déjà dans le récap précédent.
+      expect(text).not.toContain('#4');
+    }
+  });
+
+  it('liste incomplète : une ligne le dit', () => {
+    const window = { since: at, pullRequests: [], truncated: true };
+    const message = formatGitHubRecapEmbed([push], undefined, window);
+    expect(message?.embed.fields.at(-1)).toEqual({
+      name: 'Changelogs',
+      value: 'Liste incomplète : des PR fusionnées manquent.',
+    });
+  });
+
+  it('jamais d’embed ni de champ vide, quelles que soient les données', () => {
+    const since = new Date(at.getTime() - 60_000);
+    const old = { ...prEvent(1, 'merged'), createdAt: new Date(0) };
+    const eventSets = [[], [push], [prEvent(1, 'merged')], [old], [prEvent(1, 'opened'), push]];
+    const bodies = [quiet, '', changelog('Une phrase.')];
+    const prSets = [
+      [],
+      ...bodies.map((body) => [pr(1, body)]),
+      bodies.map((body, i) => pr(i + 1, body, { repo: `octo/${'abc'.charAt(i)}` })),
+      Array.from({ length: 30 }, (_, i) => pr(i + 1, bodies[i % 3] ?? '')),
+      [pr(1, '', { title: '\u202e' })],
+    ];
+    for (const events of eventSets) {
+      for (const pullRequests of prSets) {
+        for (const others of [undefined, { ...NONE, forks: [{ repo: 'octo/z', user: 'f', at }] }]) {
+          const message = formatGitHubRecapEmbed(events, others, { since, pullRequests });
+          if (message === undefined) {
+            expect(pullRequests).toEqual([]);
+            continue;
+          }
+          expect(message.embed.fields.length).toBeGreaterThan(0);
+          for (const f of message.embed.fields) expect(f.value.trim()).not.toBe('');
+        }
+      }
+    }
+  });
+
+  it('retire les caractères bidirectionnels, garde le ZWJ des emojis', () => {
+    const bidi = '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
+    const text = value(recap([], undefined, [pr(5, changelog(`Le ${bidi}bot 👨‍👩‍👧`))]), 'octo/a');
+    expect(text).toBe('- Le bot 👨‍👩‍👧 ([\\#5](https://github.com/octo/a/pull/5))');
   });
 
   it('PR fusionnée la veille, hors de la liste du jour : sa ligne d’événement reste', () => {
@@ -484,6 +585,13 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
       'octo/b',
     ]);
     expect(recap([], undefined, merged).content).toBe('Récap GitHub : activité sur 1 dépôt');
+    // Le résumé compte les dépôts affichés, pas seulement ceux des événements.
+    const both = recap([push, prEvent(5, 'merged')], undefined, [
+      pr(5, changelog('A.')),
+      ...merged,
+    ]);
+    expect(both.content).toBe('Récap GitHub : 2 commits, 1 PR fusionnée sur 2 dépôts');
+    expect(both.embed.fields).toHaveLength(2);
   });
 
   it('le même numéro dans un autre dépôt n’est pas confondu', () => {
@@ -531,11 +639,13 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     const merged = Array.from({ length: 30 }, (_, i) => pr(i + 1, changelog(text)));
     const message = recap([push], undefined, merged);
     const lines = (value(message, 'octo/a') ?? '').split('\n');
-    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.length).toBeGreaterThan(2);
     expect(lines.join('\n').length).toBeLessThanOrEqual(EMBED_LIMITS.fieldValue);
     expect(embedLength(message)).toBeLessThanOrEqual(EMBED_LIMITS.total);
-    expect(lines.at(-1)).toMatch(/^… et \d+ autres$/);
-    for (const line of lines.slice(0, -1)) {
+    // La ligne des commits reste, en dernier, hors du compte des PR.
+    expect(lines.at(-1)).toBe('- 2 commits');
+    expect(lines.at(-2)).toBe(`… et ${String(30 - (lines.length - 2))} autres PR`);
+    for (const line of lines.slice(0, -2)) {
       expect(line).toMatch(/ \(\[\\#\d+\]\(https:\/\/github\.com\/octo\/a\/pull\/\d+\)\)$/);
     }
   });

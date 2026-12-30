@@ -362,6 +362,21 @@ describe('listPullRequestsClosedBetween', () => {
     ]);
   });
 
+  it('details: false : une seule requête, la recherche', async () => {
+    const at = '2026-01-01T15:00:00Z';
+    const { prs, calls } = closed([item(1, { closed_at: at, pull_request: { merged_at: at } })]);
+    const result = await prs.listPullRequestsClosedBetween(FROM, TO, { details: false });
+    expect(calls).toHaveLength(1);
+    expect(result.pullRequests).toEqual([
+      expect.objectContaining({
+        number: 1,
+        merged: true,
+        commitsAfterFirstReview: undefined,
+        commitsAfterOpen: undefined,
+      }),
+    ]);
+  });
+
   it('un simple commentaire n’est pas une première relecture', async () => {
     const { prs } = closed([item(1, { closed_at: '2026-01-01T15:00:00Z' })], (url) => {
       if (url.pathname.endsWith('/reviews')) {

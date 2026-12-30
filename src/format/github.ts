@@ -28,6 +28,8 @@ export const EMBED_LIMITS = { fields: 25, fieldName: 256, fieldValue: 1024, tota
 const WATCH = 'À regarder';
 const STARS_FORKS = 'Étoiles et forks';
 const OTHER_REPOS = 'Autres dépôts';
+const PARTIAL = ['Changelogs', 'Liste incomplète : des PR fusionnées manquent.'] as const;
+const QUIET = 'sans changement visible';
 
 /** Récap prêt à envoyer : une ligne de résumé (aperçu de la notification) et un embed. */
 export interface RecapMessage {
@@ -41,6 +43,15 @@ export type MergedPullRequest = Pick<
   'repo' | 'number' | 'title' | 'url' | 'body'
 >;
 
+/** PR fusionnées depuis le dernier récap, de la plus ancienne à la plus récente. */
+export interface MergedWindow {
+  /** Début de la fenêtre : une fusion antérieure était dans le récap précédent. */
+  readonly since: Date;
+  readonly pullRequests: readonly MergedPullRequest[];
+  /** GitHub n'a pas renvoyé toutes les PR : le récap le dit. */
+  readonly truncated?: boolean;
+}
+
 /** DM court quand l'API GitHub ne répond pas : seulement le code (HTTP, `timeout`…). */
 export function formatGitHubUnavailable(code: string): string {
   return `Récap GitHub indisponible (${code})`;
@@ -52,43 +63,46 @@ export function formatGitHubUnavailable(code: string): string {
  * est vide : l'appelant envoie alors {@link NO_GITHUB_ACTIVITY} en texte simple.
  * `events` va du plus récent au plus ancien. Les limites Discord sont tenues par construction.
  *
- * `merged` (PR fusionnées du jour, de la plus ancienne à la plus récente) ajoute en tête de chaque
- * dépôt la phrase « ## Changelog » de ses PR et remplace leurs lignes d'événement ; les titres de
- * commit disparaissent d'un dépôt qui a au moins une phrase. La ligne de résumé ne compte que
- * `events`.
+ * `merged` ajoute en tête de chaque dépôt la phrase « ## Changelog » de ses PR et remplace leurs
+ * lignes d'événement ; seuls les commits hors de toute PR gardent leur titre. `undefined` (lecture
+ * des PR en échec) : récap des commits seul. La ligne de résumé compte commits et PR dans `events`,
+ * et les dépôts affichés.
  */
 export function formatGitHubRecapEmbed(
   events: readonly GitHubEvent[],
   others?: OthersActivity,
-  merged: readonly MergedPullRequest[] = [],
+  merged?: MergedWindow,
 ): RecapMessage | undefined {
   const issues = others?.issues ?? [];
   const starsForks = starsAndForks(others);
-  const changelogs = changelogsByRepo(merged);
-  const visible = [...changelogs].filter(([, c]) => c.lines.length > 0).map(([repo]) => repo);
-  if (
-    events.length === 0 &&
-    issues.length === 0 &&
-    starsForks.length === 0 &&
-    visible.length === 0
-  ) {
-    return undefined;
-  }
+  const changelogs = changelogsByRepo(merged?.pullRequests ?? []);
 
   const byRepo = new Map<string, GitHubEvent[]>();
-  for (const event of events) byRepo.set(event.repo, [...(byRepo.get(event.repo) ?? []), event]);
-  const repoFields = [...new Set([...byRepo.keys(), ...visible])]
+  for (const event of events) {
+    if (merged !== undefined && isMerge(event) && event.createdAt < merged.since) continue;
+    byRepo.set(event.repo, [...(byRepo.get(event.repo) ?? []), event]);
+  }
+  const repoFields = [...new Set([...byRepo.keys(), ...changelogs.keys()])]
     .sort((a, b) => a.localeCompare(b))
-    .map((repo) => ({ repo, lines: repoLines(byRepo.get(repo) ?? [], changelogs.get(repo)) }))
-    // Dépôt dont la seule activité est une PR sans changement visible : Discord refuse un champ vide.
-    .filter(({ lines }) => lines.length > 0)
-    .map(({ repo, lines }) => field(escapeMarkdown(repo), lines));
+    .map((repo) => {
+      const list = byRepo.get(repo) ?? [];
+      const changelog = changelogs.get(repo);
+      return changelog === undefined
+        ? field(escapeMarkdown(repo), repoLines(list, merged !== undefined))
+        : changelogField(escapeMarkdown(repo), list, changelog);
+    });
 
   const head = issues.length > 0 ? [field(WATCH, issues.map(othersIssueLine))] : [];
-  const tail = starsForks.length > 0 ? [field(STARS_FORKS, starsForks)] : [];
+  const tail = [
+    ...(merged?.truncated === true ? [field(PARTIAL[0], [PARTIAL[1]])] : []),
+    ...(starsForks.length > 0 ? [field(STARS_FORKS, starsForks)] : []),
+  ];
+  const fields = fitFields(head, repoFields, tail);
+  // Jamais d'embed réduit à son titre.
+  if (fields.length === 0) return undefined;
   return {
-    content: summary(events, byRepo.size || visible.length, issues.length, others),
-    embed: { title: TITLE, color: RECAP_COLOR, fields: fitFields(head, repoFields, tail) },
+    content: summary(events, repoFields.length, issues.length, others, changelogs),
+    embed: { title: TITLE, color: RECAP_COLOR, fields },
   };
 }
 
@@ -117,13 +131,18 @@ function embedLength(fields: readonly EmbedField[]): number {
   return fields.reduce((sum, f) => sum + f.name.length + f.value.length, TITLE.length);
 }
 
-/** Un champ : nom coupé à 256, lignes gardées tant qu'elles tiennent dans 1024, puis « … et N autres ». */
+/** Un champ dont les lignes sont gardées tant qu'elles tiennent dans 1024, puis « … et N autres ». */
 function field(name: string, lines: readonly string[]): EmbedField {
+  return namedField(name, fitLines(lines, EMBED_LIMITS.fieldValue));
+}
+
+/** Nom coupé à 256, sans « \\ » isolé. */
+function namedField(name: string, value: string): EmbedField {
   const shortName =
     name.length > EMBED_LIMITS.fieldName
       ? `${name.slice(0, EMBED_LIMITS.fieldName - 1).replace(/\\$/, '')}…`
       : name;
-  return { name: shortName, value: fitLines(lines, EMBED_LIMITS.fieldValue) };
+  return { name: shortName, value };
 }
 
 /** Lignes entières seulement : un lien n'est jamais coupé. */
@@ -139,27 +158,34 @@ function fitLines(lines: readonly string[], max: number): string {
   return '…';
 }
 
-/** Ligne de résumé : « Récap GitHub : 12 commits, 2 PR fusionnées sur 3 dépôts · 2 à regarder ». */
+/**
+ * Ligne de résumé : « Récap GitHub : 12 commits, 2 PR fusionnées sur 3 dépôts · 2 à regarder ». Les
+ * PR comptées qui sont sans changement visible sont signalées : « 4 PR fusionnées, dont 1 sans … ».
+ */
 function summary(
   events: readonly GitHubEvent[],
   repos: number,
   watch: number,
   others: OthersActivity | undefined,
+  changelogs: ReadonlyMap<string, RepoChangelog>,
 ): string {
   const commits = events.reduce(
     (sum, e) => sum + (e.kind === 'push' ? (e.commits?.count ?? 0) : 0),
     0,
   );
-  const merged = events.filter((e) => e.kind === 'pull_request' && e.action === 'merged').length;
+  const merges = events.filter(isMerge);
+  const merged = merges.length;
+  const quiet = merges.filter((e) => changelogs.get(e.repo)?.quiet.has(e.number)).length;
   const counts = [
     ...(commits > 0 ? [plural(commits, 'commit', 'commits')] : []),
     ...(merged > 0 ? [plural(merged, 'PR fusionnée', 'PR fusionnées')] : []),
   ];
   const where = plural(repos, 'dépôt', 'dépôts');
+  const counted = `${counts.join(', ')}${quiet > 0 ? `, dont ${String(quiet)} ${QUIET},` : ''}`;
   const parts = [
     ...(repos === 0
       ? []
-      : [counts.length > 0 ? `${counts.join(', ')} sur ${where}` : `activité sur ${where}`]),
+      : [counts.length > 0 ? `${counted} sur ${where}` : `activité sur ${where}`]),
     ...(watch > 0 ? [`${String(watch)} à regarder`] : []),
     ...((others?.stars.length ?? 0) > 0
       ? [plural(others?.stars.length ?? 0, 'étoile', 'étoiles')]
@@ -171,44 +197,91 @@ function summary(
   return `Récap GitHub : ${parts.join(' · ')}`;
 }
 
-/** PR fusionnées du jour d'un dépôt, prêtes à afficher. */
+/** PR fusionnées d'un dépôt depuis le dernier récap, prêtes à afficher. */
 interface RepoChangelog {
+  /** Une ligne par PR qui a une phrase, ou à défaut un titre « (sans changelog) ». */
   readonly lines: string[];
-  /** Toutes ses PR, y compris celles qui n'ont pas de ligne (« Aucun changement visible »). */
+  /** Toutes ses PR, y compris celles sans changement visible. */
   readonly numbers: Set<number>;
-  /** Au moins une phrase de changelog (pas seulement des titres « (sans changelog) »). */
-  hasPhrase: boolean;
+  /** PR « Aucun changement visible ». */
+  readonly quiet: Set<number>;
 }
 
 function changelogsByRepo(merged: readonly MergedPullRequest[]): Map<string, RepoChangelog> {
   const byRepo = new Map<string, RepoChangelog>();
   for (const pr of merged) {
-    const repo = byRepo.get(pr.repo) ?? { lines: [], numbers: new Set(), hasPhrase: false };
+    const repo = byRepo.get(pr.repo) ?? { lines: [], numbers: new Set(), quiet: new Set() };
     byRepo.set(pr.repo, repo);
     repo.numbers.add(pr.number);
     const changelog = extractChangelog(pr.body);
-    if (changelog !== undefined && isNoVisibleChange(changelog)) continue;
+    if (changelog !== undefined && isNoVisibleChange(changelog)) {
+      repo.quiet.add(pr.number);
+      continue;
+    }
     const text =
       changelog === undefined
         ? `${safeText(truncate(oneLine(pr.title)))} (sans changelog)`
         : safeText(truncateChangelog(oneLine(changelog)));
     repo.lines.push(`- ${text} (${link(pr.number, undefined, pr.url)})`);
-    repo.hasPhrase ||= changelog !== undefined;
   }
   return byRepo;
 }
 
-/** Lignes d'un dépôt : changelogs, commits, PR, issues, créations, branches supprimées. */
-function repoLines(list: readonly GitHubEvent[], changelog?: RepoChangelog): string[] {
+/**
+ * Champ d'un dépôt qui a des PR fusionnées : phrases, PR sans changement visible, autres lignes,
+ * puis les commits. S'il dépasse 1024 caractères, les autres lignes puis les phrases sont coupées
+ * (« … et N autres PR »), jamais la ligne des commits.
+ */
+function changelogField(
+  name: string,
+  list: readonly GitHubEvent[],
+  { lines, numbers, quiet }: RepoChangelog,
+): EmbedField {
+  const onlyQuiet = lines.length === 0;
+  const quietLines = onlyQuiet
+    ? [`Aucun changement visible (${String(quiet.size)} PR)`]
+    : quiet.size > 0
+      ? [`+ ${String(quiet.size)} ${QUIET}`]
+      : [];
+  const others = activityLines(
+    list.filter((e) => e.kind !== 'pull_request' || !numbers.has(e.number)),
+  );
+  const commits = pushLines(list.filter(isPush), true);
+  const compose = (prs: number, rest: number, commitLines: readonly string[]): string =>
+    [
+      ...lines.slice(0, prs),
+      ...(prs < lines.length ? [`… et ${plural(lines.length - prs, 'autre', 'autres')} PR`] : []),
+      ...quietLines,
+      ...others.slice(0, rest),
+      ...(rest < others.length ? [`… et ${plural(others.length - rest, 'autre', 'autres')}`] : []),
+      ...commitLines,
+    ].join('\n');
+
+  // D'abord avec les titres de commit et au moins une phrase, sinon « N commits » seul.
+  for (const [commitLines, least] of [
+    [onlyQuiet ? commits.slice(0, 1) : commits, Math.min(1, lines.length)],
+    [commits.slice(0, 1), 0],
+  ] as const) {
+    for (let prs = lines.length; prs >= least; prs--) {
+      for (let rest = others.length; rest >= 0; rest--) {
+        const value = compose(prs, rest, commitLines);
+        if (value.length <= EMBED_LIMITS.fieldValue) return namedField(name, value);
+      }
+    }
+  }
+  return namedField(name, '…');
+}
+
+/** Lignes d'un dépôt sans PR fusionnée : commits, puis le reste. */
+function repoLines(list: readonly GitHubEvent[], outsidePrOnly: boolean): string[] {
+  return [...pushLines(list.filter(isPush), outsidePrOnly), ...activityLines(list)];
+}
+
+/** PR, issues, créations, branches supprimées. */
+function activityLines(list: readonly GitHubEvent[]): string[] {
   return [
-    ...(changelog?.lines ?? []),
-    ...pushLines(
-      list.filter((e): e is PushEvent => e.kind === 'push'),
-      changelog?.hasPhrase !== true,
-    ),
     ...list
       .filter((e): e is PullRequestEvent => e.kind === 'pull_request')
-      .filter((e) => changelog?.numbers.has(e.number) !== true)
       .reverse()
       .map(pullRequestLine),
     ...list
@@ -221,6 +294,14 @@ function repoLines(list: readonly GitHubEvent[], changelog?: RepoChangelog): str
       .map(createLine),
     ...deletedBranchLines(list.filter((e): e is BranchDeletedEvent => e.kind === 'branch_deleted')),
   ];
+}
+
+function isPush(event: GitHubEvent): event is PushEvent {
+  return event.kind === 'push';
+}
+
+function isMerge(event: GitHubEvent): event is PullRequestEvent {
+  return event.kind === 'pull_request' && event.action === 'merged';
 }
 
 function othersIssueLine(issue: OthersIssue): string {
@@ -254,7 +335,11 @@ function starsAndForks(others: OthersActivity | undefined): string[] {
     });
 }
 
-function pushLines(pushes: readonly PushEvent[], showMessages: boolean): string[] {
+/**
+ * « N commits », puis les titres : tous, ou seulement ceux des commits hors de toute PR
+ * (`outsidePrOnly`, si GitHub a pu le dire).
+ */
+function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean): string[] {
   if (pushes.length === 0) return [];
   const detailed = pushes.filter((p) => p.commits !== undefined);
   const commits = detailed.reduce((sum, p) => sum + (p.commits?.count ?? 0), 0);
@@ -266,12 +351,12 @@ function pushLines(pushes: readonly PushEvent[], showMessages: boolean): string[
     const branches = [
       ...new Set(pushes.filter((p) => p.commits === undefined).map((p) => p.branch)),
     ];
-    const where = branches.map(escapeMarkdown).join(', ');
+    const where = escapeMarkdown(truncate(branches.join(', ')));
     parts.push(`${plural(undetailed, 'push sans détail', 'pushs sans détail')} (${where})`);
   }
 
-  const messages = (showMessages ? detailed : [])
-    .flatMap((p) => p.commits?.messages ?? [])
+  const messages = detailed
+    .flatMap((p) => (outsidePrOnly ? p.commits?.outsidePr : undefined) ?? p.commits?.messages ?? [])
     .filter((m) => m.trim() !== '')
     .slice(0, MESSAGES_SHOWN);
   return [
@@ -324,9 +409,15 @@ function safeText(text: string): string {
   return escapeMarkdown(text).replace(/:\/\//g, ':\u200b//');
 }
 
-/** Sauts de ligne, tabulations et caractères de contrôle remplacés par une espace. */
+/**
+ * Sauts de ligne, tabulations et caractères de contrôle remplacés par une espace ; caractères de
+ * format bidirectionnels retirés (ils inverseraient l'affichage de la suite, lien compris).
+ */
 function oneLine(text: string): string {
-  return text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return text
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
 }
 
 function plural(count: number, one: string, other: string): string {

@@ -161,7 +161,8 @@ describe('GitHubRestClient', () => {
       expect.objectContaining({
         kind: 'push',
         branch: 'main',
-        commits: { count: 5, messages: ['c5', 'c4', 'c3'] },
+        // Sans SHA dans la réponse, l'appartenance à une PR est inconnue : titres gardés.
+        commits: { count: 5, messages: ['c5', 'c4', 'c3'], outsidePr: ['c5', 'c4', 'c3'] },
       }),
       expect.objectContaining({
         kind: 'pull_request',
@@ -174,6 +175,38 @@ describe('GitHubRestClient', () => {
       expect(call.init.headers).toMatchObject({ Authorization: `Bearer ${TOKEN}` });
       expect(call.url).not.toContain(TOKEN);
     }
+  });
+
+  it('commits/{sha}/pulls : sépare les commits hors PR, une lecture par commit, un échec garde le titre', async () => {
+    const sha = (c: string): string => c.repeat(40);
+    const push = (branch: string) =>
+      event('PushEvent', '2026-12-25T10:00:00Z', {
+        ref: `refs/heads/${branch}`,
+        before: SHA_A,
+        head: SHA_B,
+      });
+    const { github, calls, logger } = client((url) => {
+      if (url === eventsPath(1)) return json([push('main'), push('feat')]);
+      if (url.includes('/compare/')) {
+        return json({
+          total_commits: 3,
+          commits: ['1', '2', '3'].map((c) => ({ sha: sha(c), commit: { message: `m${c}` } })),
+        });
+      }
+      if (url.includes(`/commits/${sha('1')}/pulls`)) return json([]);
+      if (url.includes(`/commits/${sha('2')}/pulls`)) return json([{ number: 7 }]);
+      return json({}, 502);
+    });
+    const events = await github.listEventsSince(SINCE);
+    for (const e of events) {
+      expect(e).toMatchObject({
+        commits: { count: 3, messages: ['m3', 'm2', 'm1'], outsidePr: ['m3', 'm1'] },
+      });
+    }
+    expect(calls.filter((c) => c.url.includes('/commits/'))).toHaveLength(3);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { call: 'commit-pulls', code: '502' },
+    ]);
   });
 
   it('repli : un enrichissement en échec garde la ligne courte et journalise un warn sans URL ni jeton', async () => {

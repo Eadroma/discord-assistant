@@ -8,6 +8,11 @@ export { GitHubError, type FetchLike } from './GitHubHttp.js';
 export interface PushCommits {
   readonly count: number;
   readonly messages: readonly string[];
+  /**
+   * Ceux de `messages` dont le commit n'appartient à aucune PR (`commits/{sha}/pulls`), ou dont
+   * GitHub n'a pas pu le dire ; absent si rien n'a été vérifié.
+   */
+  readonly outsidePr?: readonly string[];
 }
 
 export type PullRequestAction = 'opened' | 'closed' | 'merged';
@@ -87,6 +92,7 @@ const NULL_SHA = /^0+$/;
  * Client REST de l'API GitHub, en lecture seule. Le jeton ne passe que dans l'en-tête Authorization.
  * L'API Events ne donne plus les commits d'un push ni le titre d'une PR : ils sont lus ensuite
  * (`compare` et `pulls`, au plus `MAX_ENRICHED` de chaque) ; un échec garde l'événement sans détail.
+ * Pour les commits affichés (3 par push au plus), `commits/{sha}/pulls` dit s'ils viennent d'une PR.
  */
 export class GitHubRestClient implements GitHubClient {
   private readonly username: string;
@@ -131,10 +137,12 @@ export class GitHubRestClient implements GitHubClient {
   private async enrich(parsed: Parsed[]): Promise<GitHubEvent[]> {
     let pushes = 0;
     let pulls = 0;
+    // Un même commit arrive par le push de sa branche, puis par la fusion : une seule lecture.
+    const checked: Checked = new Map();
     const tasks = parsed.map(({ event, range }) => {
       if (event.kind === 'push' && range !== undefined && pushes < MAX_ENRICHED) {
         pushes++;
-        return this.enrichPush(event, range);
+        return this.enrichPush(event, range, checked);
       }
       if (
         event.kind === 'pull_request' &&
@@ -150,27 +158,58 @@ export class GitHubRestClient implements GitHubClient {
     return Promise.all(tasks);
   }
 
-  private async enrichPush(event: PushEvent, range: Range): Promise<GitHubEvent> {
+  private async enrichPush(event: PushEvent, range: Range, checked: Checked): Promise<GitHubEvent> {
     try {
       const body = await this.get(`/repos/${event.repo}/compare/${range.before}...${range.head}`);
       if (!isRecord(body)) throw new GitHubError('invalid-response');
       const count = num(body, 'total_commits');
       const list = Array.isArray(body.commits) ? (body.commits as unknown[]) : [];
       if (count === undefined) throw new GitHubError('invalid-response');
-      const messages = list
+      const shown = list
         .slice(-MESSAGES_PER_PUSH)
         .reverse()
         .flatMap((c) => {
           const commit = isRecord(c) && isRecord(c.commit) ? c.commit : undefined;
           const message = commit && str(commit, 'message');
           const first = message?.split('\n', 1)[0]?.trim();
-          return first ? [first] : [];
+          return first ? [{ message: first, sha: isRecord(c) ? str(c, 'sha') : undefined }] : [];
         });
-      return { ...event, commits: { count, messages } };
+      const inPr = await Promise.all(
+        shown.map(({ sha }) => this.inPullRequest(event.repo, sha, checked)),
+      );
+      return {
+        ...event,
+        commits: {
+          count,
+          messages: shown.map((c) => c.message),
+          outsidePr: shown.filter((_, i) => inPr[i] !== true).map((c) => c.message),
+        },
+      };
     } catch (error) {
       this.warnEnrichment('compare', error);
       return event;
     }
+  }
+
+  /**
+   * Le commit appartient-il à une PR, ouverte ou fusionnée ? C'est GitHub qui le dit : juste aussi
+   * après un squash ou un rebase, qui changent les SHA. `false` si la lecture échoue : le titre
+   * reste alors affiché.
+   */
+  private inPullRequest(repo: string, sha: string | undefined, checked: Checked): Promise<boolean> {
+    if (sha === undefined || !SHA.test(sha)) return Promise.resolve(false);
+    const path = `/repos/${repo}/commits/${sha}/pulls?per_page=1`;
+    const known = checked.get(path);
+    if (known !== undefined) return known;
+    const answer = this.get(path).then(
+      (body) => Array.isArray(body) && body.length > 0,
+      (error: unknown) => {
+        this.warnEnrichment('commit-pulls', error);
+        return false;
+      },
+    );
+    checked.set(path, answer);
+    return answer;
   }
 
   private async enrichPullRequest(event: PullRequestEvent): Promise<GitHubEvent> {
@@ -188,7 +227,7 @@ export class GitHubRestClient implements GitHubClient {
   }
 
   /** Avertissement sans URL ni dépôt (il peut être privé) ni jeton : seulement le type d'appel et le code. */
-  private warnEnrichment(call: 'compare' | 'pull', error: unknown): void {
+  private warnEnrichment(call: 'compare' | 'pull' | 'commit-pulls', error: unknown): void {
     const code = error instanceof GitHubError ? error.code : 'erreur';
     this.logger.warn('détail GitHub indisponible, ligne courte', { call, code });
   }
@@ -197,6 +236,9 @@ export class GitHubRestClient implements GitHubClient {
     return this.http.get(path);
   }
 }
+
+/** Réponses de `commits/{sha}/pulls` déjà demandées pendant ce récap, par chemin. */
+type Checked = Map<string, Promise<boolean>>;
 
 /** Bornes d'un push pour `compare`, validées avant d'entrer dans une URL. */
 interface Range {
