@@ -167,6 +167,10 @@ The bot holds a permanent Gateway connection, so it needs an always-on machine. 
 - **Minimal intents.** `Guilds` always; `GuildMessages` and the privileged `MessageContent` only when the contact relay is configured. The INSTALL guide limits the bot's role to the contact channel.
 - **Markdown escaping.** Text coming from GitHub and Google Calendar (titles, commit messages, places, branch names) is escaped before it is sent, so it cannot inject links, mentions or formatting. Mentions are disabled on every message the bot sends, and `@everyone` / `@here` in forwarded contact messages are neutralized.
 
+## Contributing
+
+Every pull request needs a `## Changelog` section in its description: one or two sentences in French (300 characters at most) on what changes for the owner, or « Aucun changement visible ». The CI fails without it.
+
 ## License
 
 [MIT](LICENSE)

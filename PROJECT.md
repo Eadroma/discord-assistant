@@ -166,6 +166,7 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 
 ## 9 bis. CI
 GitHub Actions sur chaque PR et sur `main` : `npm ci`, `format:check`, `lint`, `test`, `build`. Node 22. Aucun secret. `permissions: contents: read`, actions épinglées par SHA, `persist-credentials: false`.
+`changelog.yml` (job `changelog`, nom à garder stable) échoue si la section `## Changelog` de la description de la PR est absente, vide ou dépasse 300 caractères ; il se relance quand la description change. Règle dans `.github/scripts/changelog-check.sh`, testée par `test/changelog-check.test.ts`. La description est un texte de tiers : elle passe par `env: BODY`, jamais par `${{ }}` dans `run:`.
 Prettier ignore les `*.md` (tableaux alignés à la main).
 
 ## 10. Pièges connus
