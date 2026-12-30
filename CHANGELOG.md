@@ -7,6 +7,7 @@ Ce qui change à l’usage du bot, au format [Keep a Changelog](https://keepacha
 ### Ajouté
 
 - Aucun changement visible. Closes #86 ([#89](https://github.com/Eadroma/discord-assistant/pull/89))
+- Les alertes CI et PR tiennent dans un seul encadré par jour, avec des boutons pour changer de page ; seul le passage de main au rouge envoie un message séparé. Avant la mise à jour, donner au bot le droit « Intégrer des liens » sur le salon. Closes #87 ([#93](https://github.com/Eadroma/discord-assistant/pull/93))
 
 ### Modifié
 
