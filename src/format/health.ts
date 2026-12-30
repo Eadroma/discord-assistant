@@ -25,10 +25,7 @@ export function formatHealthReport(
   channelIssue?: ChannelIssue,
 ): string | undefined {
   const lines = [
-    ...incomplete.map(
-      (section) =>
-        `- ${code(section.module)} : configuration incomplète, manque ${section.missing.map(code).join(', ')}`,
-    ),
+    ...incomplete.map((section) => `- ${code(section.module)} : ${incompleteReason(section)}`),
     ...disabled.map(
       (module) => `- ${code(module.name)} : échec du démarrage (${code(module.code)})`,
     ),
@@ -36,6 +33,17 @@ export function formatHealthReport(
   ];
   if (lines.length === 0) return undefined;
   return [`**${HEALTH_HEADER}**`, ...lines].join('\n');
+}
+
+/**
+ * `STATUS_URL` est la seule variable de la section `sites` : absente, la section est vide et n'est pas
+ * signalée. Présente ici, elle est donc posée mais refusée, pas manquante.
+ */
+function incompleteReason({ module, missing }: IncompleteSection): string {
+  const names = missing.map(code).join(', ');
+  return module === 'sites'
+    ? `configuration invalide (${names})`
+    : `configuration incomplète, manque ${names}`;
 }
 
 /** En code inline : `_` et `*` des noms de variables ne deviennent pas de la mise en forme. */

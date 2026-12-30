@@ -34,6 +34,14 @@ export const TOKEN_REJECTED_DM = [
 type SentThreshold = 7 | 1 | 0;
 
 /**
+ * Seuil lu dans l'état, comparé au texte exact : `Number('')` vaudrait 0 (« a expiré » déjà envoyé)
+ * et ferait taire tous les rappels. Toute autre valeur (vide, texte) est inconnue : `undefined`.
+ */
+function parseSentThreshold(value: string | undefined): SentThreshold | undefined {
+  return ([7, 1, 0] as const).find((threshold) => String(threshold) === value);
+}
+
+/**
  * Nombre de jours du calendrier (fuseau `timezone`) de `from` à `to` : 0 le jour même, 1 la veille.
  * Année, mois et jour lus par `formatToParts`, sans dépendre du format d'une locale.
  */
@@ -133,9 +141,9 @@ export class BotHealth implements Module {
           : undefined;
     if (threshold === undefined) return;
     const key = `health:token-expiration:${expiration.toISOString()}`;
-    const sent = await state.get(key);
+    const sent = parseSentThreshold(await state.get(key));
     // Un seuil déjà envoyé, ou un plus proche de l'échéance : rien de nouveau à dire.
-    if (sent !== undefined && Number(sent) <= threshold) return;
+    if (sent !== undefined && sent <= threshold) return;
     try {
       await this.messenger.send(formatTokenExpiration(expiration, days, expired, timezone));
     } catch (error) {
