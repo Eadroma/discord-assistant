@@ -125,6 +125,21 @@ describe('GitHubRecap : activité des autres', () => {
     expect(JSON.stringify(logger.entries)).not.toContain('prive');
   });
 
+  it('embed refusé par Discord : une ligne de texte, le journal ne garde que le code', async () => {
+    const { github, messenger, logger, recap } = setup();
+    github.events = [
+      { kind: 'create', repo: 'octo/prive', createdAt: NOW, refType: 'repository', ref: undefined },
+    ];
+    messenger.sendEmbed = () =>
+      Promise.reject(Object.assign(new Error('Invalid Form Body octo/prive'), { code: 50035 }));
+    await recap.sendRecap();
+    expect(messenger.sent).toEqual(['Récap GitHub indisponible (embed)']);
+    expect(logger.byLevel('error')).toEqual([
+      expect.objectContaining({ message: 'récap GitHub non envoyé', context: { code: '50035' } }),
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain('prive');
+  });
+
   it('sans client : le récap reste celui d’avant', async () => {
     const { messenger, recap } = setup();
     await recap.sendRecap();

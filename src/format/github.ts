@@ -208,7 +208,10 @@ function pushLines(pushes: readonly PushEvent[]): string[] {
     parts.push(`${plural(undetailed, 'push sans détail', 'pushs sans détail')} (${where})`);
   }
 
-  const messages = detailed.flatMap((p) => p.commits?.messages ?? []).slice(0, MESSAGES_SHOWN);
+  const messages = detailed
+    .flatMap((p) => p.commits?.messages ?? [])
+    .filter((m) => m.trim() !== '')
+    .slice(0, MESSAGES_SHOWN);
   return [
     `- ${parts.join(', ')}`,
     ...messages.map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),

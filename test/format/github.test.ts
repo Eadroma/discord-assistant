@@ -321,6 +321,19 @@ describe('formatGitHubRecapEmbed : liens et messages de commit', () => {
     );
   });
 
+  it('ignore un message de commit vide', () => {
+    const message = recap([
+      {
+        kind: 'push',
+        repo: 'octo/a',
+        createdAt: at,
+        branch: 'main',
+        commits: { count: 2, messages: ['fix: un', '  '] },
+      },
+    ]);
+    expect(value(message, 'octo/a')).toBe('- 2 commits\n  - fix: un');
+  });
+
   it('coupe un message de commit à 72 caractères, un titre de PR à 120', () => {
     const long = 'm'.repeat(200);
     const message = recap([

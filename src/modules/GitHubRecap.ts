@@ -68,8 +68,17 @@ export class GitHubRecap implements Module {
       await this.messenger.send(formatGitHubUnavailable(code));
       return;
     }
-    if (message === undefined) await this.messenger.send(NO_GITHUB_ACTIVITY);
-    else await this.messenger.sendEmbed(message.content, message.embed);
+    if (message === undefined) {
+      await this.messenger.send(NO_GITHUB_ACTIVITY);
+      return;
+    }
+    try {
+      await this.messenger.sendEmbed(message.content, message.embed);
+    } catch (error) {
+      // Embed refusé par Discord : le propriétaire voit la panne au lieu de ne rien recevoir.
+      this.logger.error('récap GitHub non envoyé', { code: errorCode(error) ?? 'erreur' });
+      await this.messenger.send(formatGitHubUnavailable('embed'));
+    }
   }
 
   /**
