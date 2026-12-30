@@ -1,11 +1,15 @@
 /** Lignes d'attribution, souvent en fin de description : elles ne remplissent pas la section. */
 const ATTRIBUTION = /^(?:🤖 Generated with|[Cc]o-[Aa]uthored-[Bb]y:)/u;
+/** Titre de niveau 2 : 3 espaces au plus devant, comme en Markdown (à 4, c'est un bloc de code). */
+const HEADING = /^ {0,3}## /;
+const CHANGELOG = /^ {0,3}## [ \t]*changelog[ \t]*\r?$/i;
 const OPEN = '<!--';
 const CLOSE = '-->';
 
 /**
- * Texte de la section `## Changelog` d'une description de PR, jusqu'au `## ` suivant, sans
- * commentaires HTML ni lignes d'attribution ; `undefined` si elle est absente ou vide.
+ * Texte de la section `## Changelog` (casse et espaces autour ignorés) d'une description de PR,
+ * jusqu'au `## ` suivant, sans commentaires HTML ni lignes d'attribution ; `undefined` si elle est
+ * absente ou vide.
  * Même règle que `.github/scripts/changelog-check.sh` (contrôle CI) : `test/format/changelog.test.ts`
  * compare les deux. Seule source côté TypeScript. Texte de tiers : à échapper avant affichage.
  */
@@ -34,9 +38,9 @@ export function extractChangelog(body: string): string | undefined {
       }
     }
 
-    if (line.startsWith('## ')) {
+    if (HEADING.test(line)) {
       if (inSection) break;
-      inSection = line.slice(3).trim() === 'Changelog';
+      inSection = CHANGELOG.test(line);
       continue;
     }
     const text = line.trim();
