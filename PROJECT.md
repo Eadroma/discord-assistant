@@ -88,7 +88,7 @@ src/
     Logger.ts                # interface Logger (info, warn, error, child) + ConsoleLogger (stdout/stderr → journald)
   services/
     OwnerMessenger.ts        # interface + DiscordOwnerMessenger (DM, découpage 2000 car.)
-    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi)
+    ChannelMessenger.ts      # interface + DiscordChannelMessenger (salon d'alertes, droits vérifiés avant l'envoi, visibilité pour @everyone)
     PullRequestClient.ts     # interface + GitHubPullRequestClient (PR ouvertes, CI, relectures, PR fermées)
     DailyCounters.ts         # compteurs quotidiens du bilan de la semaine, sur StateStore
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
@@ -99,7 +99,7 @@ src/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
     CalendarRecap.ts         # class CalendarRecap implements Module
-    BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec)
+    BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec, salon d'alertes public ou illisible)
     DependabotAlerts.ts, SiteMonitor.ts, ServiceIncidents.ts, WeeklyReport.ts
     CiPrAlerts.ts            # alertes CI et PR dans le salon ALERTS_CHANNEL_ID
     PendingPrs.ts            # commande /pr
@@ -154,7 +154,7 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 ## 9. Zones sensibles (avis humain)
 - Secrets (jeton du bot, jeton GitHub, clé du compte de service Google) : uniquement dans `/etc/discord-assistant/env` et `/etc/discord-assistant/google-sa.json` sur le serveur (mode 600, propriétaire = utilisateur du service). Saisis par le propriétaire, jamais par un agent.
 - Jeton GitHub : fine-grained, en lecture seule, limité aux dépôts voulus, avec une date d'expiration. Permissions de dépôt, toutes en lecture : Metadata, Contents (`compare`), Pull requests (`pulls`, relectures), Checks (check runs), Commit statuses, Actions (runs de `main`) et Dependabot alerts ; permission de compte Events en lecture pour les événements privés. Aucun droit d'écriture. Jamais un jeton classique avec le scope `repo`.
-- Salon d'alertes (`ALERTS_CHANNEL_ID`) : privé, seuls le propriétaire et le bot y ont accès (les alertes citent dépôts, titres et commits). Le bot n'y a que Voir le salon et Envoyer des messages. Des dépôts privés dans `ALERTS_REPOS` seulement dans ce cas.
+- Salon d'alertes (`ALERTS_CHANNEL_ID`) : privé, seuls le propriétaire et le bot y ont accès (les alertes citent dépôts, titres et commits). Le bot n'y a que Voir le salon et Envoyer des messages. Au `ready`, `CiPrAlerts` vérifie que `@everyone` ne le voit pas ; sinon, ou si c'est illisible, il reste inactif et `BotHealth` le signale. Des dépôts privés dans `ALERTS_REPOS` seulement dans ce cas.
 - Invitation du bot : scopes `bot` et `applications.commands`, permissions View Channels et Read Message History ; Send Messages seulement sur le salon d'alertes.
 - Rendre le dépôt public : après relecture Sécurité de tout l'historique, décision du propriétaire.
 - Contenu des messages de contact (nom, e-mail, téléphone) : transféré en DM au propriétaire uniquement, jamais journalisé ni stocké.

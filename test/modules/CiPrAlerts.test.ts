@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BotHealth } from '../../src/modules/BotHealth.js';
 import {
   CiPrAlerts,
   MAX_PRS_PER_TICK,
@@ -6,10 +7,12 @@ import {
   RUNS_KEY,
   type CiPrAlertsConfig,
 } from '../../src/modules/CiPrAlerts.js';
+import { InvalidChannelError } from '../../src/services/ChannelMessenger.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestStatus } from '../../src/services/PullRequestClient.js';
 import { FakeChannelMessenger } from '../doubles/FakeChannelMessenger.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
+import { FakeMessenger } from '../doubles/FakeMessenger.js';
 import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
 import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
@@ -70,10 +73,21 @@ function status(number: number, fields: Partial<PullRequestStatus> = {}): PullRe
   };
 }
 
-function setup(options: { state?: InMemoryStateStore; config?: CiPrAlertsConfig } = {}) {
+interface SetupOptions {
+  readonly state?: InMemoryStateStore;
+  readonly config?: CiPrAlertsConfig;
+  /** Réponse du contrôle du salon (privé par défaut). */
+  readonly visibility?: boolean | Error;
+  /** `false` : `ready` n'est pas encore arrivé. */
+  readonly ready?: boolean;
+}
+
+/** Module connecté (`ready` émis) sur un salon privé, sauf indication contraire. */
+function setup(options: SetupOptions = {}) {
   const github = new FakeGitHub();
   const pullRequests = new FakePullRequestClient();
   const channel = new FakeChannelMessenger();
+  channel.visibility = options.visibility ?? false;
   const state = options.state ?? new InMemoryStateStore();
   const logger = new FakeLogger();
   const alerts = new CiPrAlerts({
@@ -84,6 +98,7 @@ function setup(options: { state?: InMemoryStateStore; config?: CiPrAlertsConfig 
     config: options.config ?? CONFIG,
     logger,
   });
+  if (options.ready ?? true) void alerts.events.ready?.();
   return { alerts, github, pullRequests, channel, state, logger };
 }
 
@@ -110,6 +125,106 @@ describe('CiPrAlerts : configuration', () => {
 
   it('start() accepte une config valide', async () => {
     await expect(setup().alerts.start()).resolves.toBeUndefined();
+  });
+});
+
+describe("CiPrAlerts : salon d'alertes privé (#61)", () => {
+  /** Un échec de CI et une PR verte, tous deux à signaler, avec un état déjà pris comme base. */
+  function withPendingAlerts(options: SetupOptions) {
+    const state = new InMemoryStateStore({ [RUNS_KEY]: `{"${REPO}":[]}`, [PRS_KEY]: '{}' });
+    const env = setup({ state, ...options });
+    env.github.runs.set(REPO, [run(11, 'failure')]);
+    env.pullRequests.open = { pullRequests: [pr(7)], truncated: false };
+    env.pullRequests.statuses.set(`${REPO}#7`, status(7));
+    return { ...env, before: new Map(state.values) };
+  }
+
+  it('salon privé : le module est actif et envoie ses alertes', async () => {
+    const { alerts, channel, logger } = withPendingAlerts({ visibility: false });
+    await alerts.tick();
+    expect(await alerts.channelIssue()).toBeUndefined();
+    expect(channel.visibilityChecks).toEqual([CHANNEL_ID]);
+    expect(channel.sent).toHaveLength(2);
+    expect(logger.byLevel('error')).toEqual([]);
+  });
+
+  it.each([
+    ['public', true, 'salon-public', 'salon-public'],
+    ['introuvable', new InvalidChannelError(), 'salon-illisible', 'salon-invalide'],
+    [
+      "illisible (erreur d'API)",
+      Object.assign(new Error(`GET /channels/${CHANNEL_ID} ${REPO}`), { code: 'ECONNRESET' }),
+      'salon-illisible',
+      'ECONNRESET',
+    ],
+    ['illisible (erreur sans code)', new Error(CHANNEL_ID), 'salon-illisible', 'erreur'],
+  ] as const)(
+    'salon %s : ni lecture GitHub, ni état, ni envoi ; un seul journal, avec un code',
+    async (_label, visibility, issue, code) => {
+      const env = withPendingAlerts({ visibility });
+      await env.alerts.tick();
+      await env.alerts.tick();
+      expect(await env.alerts.channelIssue()).toBe(issue);
+      expect(env.channel.sent).toEqual([]);
+      expect(env.github.paths).toEqual([]);
+      expect(env.pullRequests.calls).toEqual([]);
+      expect(env.state.values).toEqual(env.before);
+      expect(env.logger.entries.map((e) => [e.level, e.context])).toEqual([['error', { code }]]);
+      const logs = JSON.stringify(env.logger.entries);
+      expect(logs).not.toContain(REPO);
+      expect(logs).not.toContain(CHANNEL_ID);
+    },
+  );
+
+  it('avant ready : aucun passage ni contrôle, puis actif', async () => {
+    const { alerts, channel, github } = withPendingAlerts({ ready: false });
+    await alerts.tick();
+    expect(channel.visibilityChecks).toEqual([]);
+    expect(github.paths).toEqual([]);
+    await alerts.events.ready?.();
+    await alerts.tick();
+    expect(channel.sent).toHaveLength(2);
+  });
+
+  it('un passage pendant le contrôle attend son résultat', async () => {
+    const { alerts, channel, github } = withPendingAlerts({ ready: false });
+    let answer: (isPublic: boolean) => void = () => undefined;
+    channel.isPublic = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    const ready = alerts.events.ready?.();
+    const tick = alerts.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(github.paths).toEqual([]);
+    answer(true);
+    await Promise.all([ready, tick]);
+    expect(github.paths).toEqual([]);
+    expect(channel.sent).toEqual([]);
+  });
+
+  it('BotHealth.ready avant CiPrAlerts.ready : le DM signale quand même le salon public', async () => {
+    const { alerts, channel } = setup({ visibility: true, ready: false });
+    const messenger = new FakeMessenger();
+    const health = new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      alertsChannel: () => alerts.channelIssue(),
+      logger: new FakeLogger(),
+    });
+    await health.events.ready?.();
+    expect(messenger.sent).toEqual([expect.stringContaining("salon d'alertes public")]);
+    await alerts.events.ready?.();
+    expect(channel.visibilityChecks).toHaveLength(1);
+    expect(messenger.sent).toHaveLength(1);
+  });
+
+  it('contrôle une seule fois, même si ready revient', async () => {
+    const { alerts, channel } = setup({ visibility: true });
+    await alerts.events.ready?.();
+    await alerts.events.ready?.();
+    expect(channel.visibilityChecks).toHaveLength(1);
   });
 });
 

@@ -1,17 +1,28 @@
 import type { IncompleteSection } from '../config.js';
 import type { DisabledModule } from '../core/Bot.js';
+import type { ChannelIssue } from '../services/ChannelMessenger.js';
 
 export const HEALTH_HEADER = 'Modules désactivés au démarrage';
 
+/** Lignes du DM quand les alertes CI et PR restent inactives à cause de leur salon. */
+const CHANNEL_ISSUES: Readonly<Record<ChannelIssue, string>> = {
+  'salon-public':
+    "- `ci-pr-alerts` : salon d'alertes public (`@everyone` peut le voir), aucune alerte envoyée",
+  'salon-illisible':
+    "- `ci-pr-alerts` : permissions du salon d'alertes illisibles, aucune alerte envoyée",
+};
+
 /**
  * Texte du DM de santé : une ligne par module désactivé (config incomplète, puis échec de
- * `start()`). Renvoie `undefined` si aucun module n'est désactivé : pas de DM.
+ * `start()`, puis salon d'alertes refusé). Renvoie `undefined` si aucun module n'est désactivé :
+ * pas de DM.
  * Ne contient que des noms de modules, des noms de variables et des codes au format `SAFE_CODE`
  * (`errorCode`, sans espace ni accent grave) : rien qui vienne d'un message d'erreur ou d'une valeur.
  */
 export function formatHealthReport(
   incomplete: readonly IncompleteSection[],
   disabled: readonly DisabledModule[],
+  channelIssue?: ChannelIssue,
 ): string | undefined {
   const lines = [
     ...incomplete.map(
@@ -21,6 +32,7 @@ export function formatHealthReport(
     ...disabled.map(
       (module) => `- ${code(module.name)} : échec du démarrage (${code(module.code)})`,
     ),
+    ...(channelIssue === undefined ? [] : [CHANNEL_ISSUES[channelIssue]]),
   ];
   if (lines.length === 0) return undefined;
   return [`**${HEALTH_HEADER}**`, ...lines].join('\n');

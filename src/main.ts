@@ -266,8 +266,8 @@ export function incidentsModule(
 }
 
 /**
- * Santé du bot : DM des modules désactivés, et contrôle du jeton GitHub (expiration, 401)
- * seulement si la section github existe. À enregistrer en dernier.
+ * Santé du bot : DM des modules désactivés (dont les alertes si leur salon n'est pas privé), et
+ * contrôle du jeton GitHub (expiration, 401) seulement si la section github existe. À enregistrer en dernier.
  */
 export function healthModule(
   config: Pick<Config, 'github' | 'incomplete' | 'timezone'>,
@@ -275,12 +275,14 @@ export function healthModule(
   logger: Logger,
   state: StateStore,
   disabledModules: () => readonly DisabledModule[],
+  alerts?: Pick<CiPrAlerts, 'channelIssue'>,
 ): BotHealth {
   const github = config.github;
   return new BotHealth({
     messenger,
     disabledModules,
     incomplete: config.incomplete,
+    alertsChannel: alerts && (() => alerts.channelIssue()),
     logger: logger.child('health'),
     token: github && {
       source: new GitHubTokenClient(new GitHubHttp({ token: github.token })),
@@ -327,13 +329,14 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   // Une seule instance, sur le StateStore partagé : ses increment passent l'un après l'autre.
   const counters = new DailyCounters(state);
   const pullRequests = pullRequestClient(config, logger);
+  const alerts = alertsModule(config, pullRequests, client, logger, state);
   const optional: (Module | undefined)[] = [
     contactModule(config, messenger, logger, client, state, counters),
     githubModule(config, messenger, logger, counters),
     calendarModule(config, messenger, logger),
     sitesModule(config, messenger, logger, state, counters),
     dependabotModule(config, messenger, logger, state),
-    alertsModule(config, pullRequests, client, logger, state),
+    alerts,
     pendingPrsModule(config, pullRequests, logger),
     agentsModule(config, pullRequests, messenger, logger),
     weeklyModule(config, messenger, logger, counters),
@@ -341,7 +344,7 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   return [
     ...optional.filter((module): module is Module => module !== undefined),
     incidentsModule(config, messenger, logger, state),
-    healthModule(config, messenger, logger, state, disabledModules),
+    healthModule(config, messenger, logger, state, disabledModules, alerts),
   ];
 }
 

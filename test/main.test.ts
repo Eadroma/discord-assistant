@@ -400,6 +400,45 @@ describe('buildModules : PR, alertes et agents (#10, #12, #13, #14)', () => {
     expect(field(modules, 'ci-pr-alerts', 'channel')).toBeInstanceOf(DiscordChannelMessenger);
   });
 
+  it('de bout en bout : salon illisible, CiPrAlerts reste inactif et BotHealth le signale', async () => {
+    const messenger = new FakeMessenger();
+    const logger = new FakeLogger();
+    const client = new FakeClient();
+    const scheduler = new FakeScheduler();
+    const bot = new Bot({ client, scheduler, logger, token: 'fake-discord-token' });
+    const unreadable = {
+      user: null,
+      channels: {
+        fetch: () => Promise.reject(Object.assign(new Error('refusé'), { code: 50001 })),
+      },
+    } as unknown as ChannelsClient;
+    const modules = buildModules(configWith(['github', 'alerts']), {
+      messenger,
+      logger,
+      client: unreadable,
+      state: new InMemoryStateStore(),
+      disabledModules: () => bot.disabledModules(),
+    }).filter((m) => m.name === 'ci-pr-alerts' || m.name === 'bot-health');
+    for (const module of modules) bot.register(module);
+    await bot.start();
+    client.emitReady();
+    await vi.waitFor(() => {
+      expect(messenger.sent).toHaveLength(1);
+    });
+    expect(messenger.sent[0]).toContain("permissions du salon d'alertes illisibles");
+    // Aucun appel à GitHub : le passage s'arrête avant.
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      await scheduler.trigger('ci-pr-alerts:poll');
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+    const logs = JSON.stringify(logger.entries);
+    expect(logs).not.toContain('600000000000000006');
+    expect(logs).not.toContain('octo-user');
+  });
+
   it('alertes sans github : pas de CiPrAlerts, et BotHealth signale la section en DM', async () => {
     const messenger = new FakeMessenger();
     const modules = buildModules(configWith(['alerts']), {

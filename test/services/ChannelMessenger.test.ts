@@ -1,4 +1,11 @@
-import { PermissionFlagsBits, PermissionsBitField, type Channel } from 'discord.js';
+import {
+  ChannelType,
+  Client,
+  OverwriteType,
+  PermissionFlagsBits,
+  PermissionsBitField,
+  type Channel,
+} from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
   DiscordChannelMessenger,
@@ -243,6 +250,147 @@ describe('DiscordChannelMessenger : droits et erreurs d’envoi', () => {
   it('contrôle l’id avant de regarder si le texte est vide', async () => {
     const { client, messenger } = withChannel(fakeChannel().channel);
     await expect(messenger.send('pas-un-id', '')).rejects.toMatchObject({ code: 'salon-invalide' });
+    expect(client.fetchedChannels).toEqual([]);
+  });
+});
+
+describe('DiscordChannelMessenger.isPublic (#61)', () => {
+  // Ids factices. Le rôle @everyone a l'id du serveur.
+  const GUILD_ID = '400000000000000004';
+  const BOT_ROLE_ID = '500000000000000005';
+  const { Administrator } = PermissionFlagsBits;
+
+  interface Overwrite {
+    readonly id: string;
+    readonly allow?: bigint;
+    readonly deny?: bigint;
+  }
+
+  const DENY_EVERYONE: Overwrite = { id: GUILD_ID, deny: ViewChannel };
+  const ALLOW_BOT: Overwrite = { id: BOT_ROLE_ID, allow: ViewChannel | SendMessages };
+
+  /**
+   * Vrai `Client` discord.js, sans connexion : le serveur est mis en cache comme à la réception de
+   * GUILD_CREATE. Le calcul des permissions testé est donc celui de discord.js.
+   */
+  function guildSetup(options: {
+    readonly base: bigint;
+    readonly overwrites?: readonly Overwrite[];
+    readonly everyoneRole?: boolean;
+    /** `false` : le bot est absent du cache des membres du serveur. */
+    readonly botMember?: boolean;
+    readonly thread?: boolean;
+  }) {
+    const client = new Client({ intents: [] });
+    const role = (id: string, permissions: bigint) => ({
+      id,
+      name: 'role',
+      permissions: String(permissions),
+      position: 0,
+    });
+    const bot = { id: BOT_USER.id, username: 'bot', discriminator: '0', avatar: null, bot: true };
+    const parentId = options.thread ? '700000000000000007' : CHANNEL_ID;
+    (client.guilds as unknown as { _add(data: unknown): void })._add({
+      id: GUILD_ID,
+      name: 'serveur',
+      owner_id: '100000000000000001',
+      roles: [
+        ...((options.everyoneRole ?? true) ? [role(GUILD_ID, options.base)] : []),
+        role(BOT_ROLE_ID, 0n),
+      ],
+      members: (options.botMember ?? true) ? [{ user: bot, roles: [BOT_ROLE_ID] }] : [],
+      channels: [
+        {
+          id: parentId,
+          type: ChannelType.GuildText,
+          name: 'alertes',
+          permission_overwrites: (options.overwrites ?? []).map((o) => ({
+            id: o.id,
+            type: OverwriteType.Role,
+            allow: String(o.allow ?? 0n),
+            deny: String(o.deny ?? 0n),
+          })),
+        },
+      ],
+      threads: options.thread
+        ? [{ id: CHANNEL_ID, type: ChannelType.PublicThread, name: 'fil', parent_id: parentId }]
+        : [],
+    });
+    const users = client.users as unknown as { _add(data: unknown): Client['user'] };
+    client.user = users._add(bot);
+    return new DiscordChannelMessenger({ client });
+  }
+
+  it.each([
+    ['@everyone refusé dans le salon', ViewChannel, [DENY_EVERYONE, ALLOW_BOT]],
+    ['@everyone sans droit de base ni overwrite', 0n, [ALLOW_BOT]],
+  ] as const)('privé : %s', async (_label, base, overwrites) => {
+    await expect(guildSetup({ base, overwrites }).isPublic(CHANNEL_ID)).resolves.toBe(false);
+  });
+
+  it.each([
+    ['overwrite qui autorise @everyone', 0n, [{ id: GUILD_ID, allow: ViewChannel }, ALLOW_BOT]],
+    ['permissions de base, sans overwrite', ViewChannel, []],
+    [
+      'permissions de base, overwrite sur un autre droit',
+      ViewChannel,
+      [{ id: GUILD_ID, deny: SendMessages }, ALLOW_BOT],
+    ],
+    ['@everyone administrateur, sans overwrite', Administrator, []],
+    ['@everyone administrateur, malgré un refus', Administrator, [DENY_EVERYONE, ALLOW_BOT]],
+  ] as const)('public : %s', async (_label, base, overwrites) => {
+    await expect(guildSetup({ base, overwrites }).isPublic(CHANNEL_ID)).resolves.toBe(true);
+  });
+
+  it('un fil suit les permissions de son salon parent', async () => {
+    const open = guildSetup({ base: ViewChannel, thread: true });
+    await expect(open.isPublic(CHANNEL_ID)).resolves.toBe(true);
+    const closed = guildSetup({
+      base: ViewChannel,
+      overwrites: [DENY_EVERYONE, ALLOW_BOT],
+      thread: true,
+    });
+    await expect(closed.isPublic(CHANNEL_ID)).resolves.toBe(false);
+  });
+
+  it.each([
+    ['rôle @everyone absent du cache', { base: 0n, everyoneRole: false, overwrites: [ALLOW_BOT] }],
+    [
+      'bot absent du cache des membres',
+      { base: ViewChannel, botMember: false, overwrites: [DENY_EVERYONE, ALLOW_BOT] },
+    ],
+    ['bot sans Voir le salon', { base: ViewChannel, overwrites: [DENY_EVERYONE] }],
+  ] as const)('illisible : %s', async (_label, options) => {
+    await expect(guildSetup(options).isPublic(CHANNEL_ID)).rejects.toBeInstanceOf(
+      InvalidChannelError,
+    );
+  });
+
+  it.each([
+    ['introuvable', null],
+    ['hors d’un serveur', fakeChannel({ dm: true }).channel],
+  ])('illisible : salon %s', async (_label, channel) => {
+    await expect(withChannel(channel).messenger.isPublic(CHANNEL_ID)).rejects.toBeInstanceOf(
+      InvalidChannelError,
+    );
+  });
+
+  it.each([10003, 50001])('illisible : erreur Discord %i, sans son message', async (code) => {
+    const { messenger } = setup(() => Promise.reject(discordError(code)));
+    const error = await messenger.isPublic(CHANNEL_ID).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidChannelError);
+    expect((error as Error).message).toBe('salon invalide');
+  });
+
+  it('illisible : une erreur réseau est propagée, jamais « privé »', async () => {
+    const network = Object.assign(new Error('réseau'), { code: 'ECONNRESET' });
+    const { messenger } = setup(() => Promise.reject(network));
+    await expect(messenger.isPublic(CHANNEL_ID)).rejects.toBe(network);
+  });
+
+  it('refuse un id mal formé sans appeler Discord', async () => {
+    const { client, messenger } = withChannel(fakeChannel().channel);
+    await expect(messenger.isPublic('../autre')).rejects.toBeInstanceOf(InvalidChannelError);
     expect(client.fetchedChannels).toEqual([]);
   });
 });

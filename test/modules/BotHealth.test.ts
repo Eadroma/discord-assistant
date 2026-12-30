@@ -158,6 +158,47 @@ describe('BotHealth', () => {
     expect(messenger.sent[0]).not.toContain(fakeToken);
   });
 
+  it.each([
+    ['salon-public', "salon d'alertes public"],
+    ['salon-illisible', "permissions du salon d'alertes illisibles"],
+  ] as const)('attend le contrôle du salon d’alertes et signale %s', async (issue, label) => {
+    const messenger = new FakeMessenger();
+    const logger = new FakeLogger();
+    let answer: (value: typeof issue) => void = () => undefined;
+    const health = new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      alertsChannel: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      logger,
+    });
+    const report = health.report();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(messenger.sent).toEqual([]);
+    answer(issue);
+    await report;
+    expect(messenger.sent).toHaveLength(1);
+    expect(messenger.sent[0]).toContain(`\`ci-pr-alerts\` : ${label}`);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { incomplete: '', failed: '', alertsChannel: issue },
+    ]);
+  });
+
+  it("n'envoie aucun DM si le salon d'alertes est privé", async () => {
+    const messenger = new FakeMessenger();
+    await new BotHealth({
+      messenger,
+      disabledModules: () => [],
+      incomplete: [],
+      alertsChannel: () => Promise.resolve(undefined),
+      logger: new FakeLogger(),
+    }).report();
+    expect(messenger.sent).toEqual([]);
+  });
+
   it('ne réessaie pas après un échec du DM', async () => {
     let calls = 0;
     const health = new BotHealth({

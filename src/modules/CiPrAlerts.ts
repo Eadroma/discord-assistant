@@ -1,8 +1,8 @@
 import { ConfigError } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
-import type { Module, ScheduledTask } from '../core/Module.js';
+import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
 import { formatCiFailure, formatPrGreen } from '../format/alerts.js';
-import type { ChannelMessenger } from '../services/ChannelMessenger.js';
+import type { ChannelIssue, ChannelMessenger } from '../services/ChannelMessenger.js';
 import { GitHubError, type GitHubHttp } from '../services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestClient } from '../services/PullRequestClient.js';
 import type { StateStore } from '../services/StateStore.js';
@@ -70,6 +70,11 @@ interface FailedRun {
  * - PR dont la CI est verte et sans changement demandé sur GitHub : un message par tête ; un
  *   nouveau seulement si la tête change puis remplit de nouveau ces deux conditions.
  *
+ * Salon privé obligatoire : à la connexion (`ready`), le module vérifie que `@everyone` ne voit pas
+ * le salon. Avant ce contrôle, si le salon est public ou si la permission est illisible, aucun
+ * passage n'a lieu (ni GitHub, ni état, ni envoi) jusqu'au prochain démarrage. Le contrôle ne peut
+ * pas se faire dans `start()` : le client n'est pas encore connecté.
+ *
  * Premier passage (aucun état, ou `state.json` perdu) : les runs en échec et les PR qui
  * remplissent déjà ces conditions servent de base, sans alerte. Seuls les échecs et les PR qui
  * les remplissent ensuite sont signalés.
@@ -84,6 +89,7 @@ interface FailedRun {
  */
 export class CiPrAlerts implements Module {
   public readonly name = 'ci-pr-alerts';
+  public readonly events: Partial<ModuleEvents>;
   public readonly tasks: readonly ScheduledTask[];
   private readonly pullRequests: PullRequestClient;
   private readonly github: Pick<GitHubHttp, 'get'>;
@@ -92,6 +98,8 @@ export class CiPrAlerts implements Module {
   private readonly channelId: string;
   private readonly repos: readonly string[];
   private readonly logger: Logger;
+  /** Contrôle du salon, lancé une seule fois par `channelIssue()`. Ne rejette jamais. */
+  private channelCheck: Promise<ChannelIssue | undefined> | undefined;
   private running = false;
   /** Rang de la prochaine PR à lire (tour de rôle au-delà de {@link MAX_PRS_PER_TICK}). */
   private cursor = 0;
@@ -114,6 +122,11 @@ export class CiPrAlerts implements Module {
     this.channelId = deps.config.channelId;
     this.repos = deps.config.repos;
     this.logger = deps.logger;
+    this.events = {
+      ready: async () => {
+        await this.channelIssue();
+      },
+    };
     this.tasks = [
       { name: 'poll', cron: deps.config.cron ?? DEFAULT_ALERTS_CRON, run: () => this.tick() },
     ];
@@ -141,8 +154,22 @@ export class CiPrAlerts implements Module {
     return Promise.resolve();
   }
 
-  /** Un passage, sauf si le précédent tourne encore (il est alors ignoré). */
+  /**
+   * Raison pour laquelle le module reste inactif, ou `undefined` si le salon est privé. Le premier
+   * appel lance le contrôle, les suivants en partagent le résultat : l'ordre des `ready` de ce
+   * module et de BotHealth n'a pas d'importance. À appeler une fois le client connecté.
+   */
+  public channelIssue(): Promise<ChannelIssue | undefined> {
+    this.channelCheck ??= this.checkChannel();
+    return this.channelCheck;
+  }
+
+  /**
+   * Un passage, sauf si le salon n'est pas vérifié privé, ou si le passage précédent tourne encore
+   * (il est alors ignoré).
+   */
   public async tick(): Promise<void> {
+    if (this.channelCheck === undefined || (await this.channelCheck) !== undefined) return;
     if (this.running) {
       this.logger.warn('passage précédent en cours, passage ignoré');
       return;
@@ -153,6 +180,20 @@ export class CiPrAlerts implements Module {
       await this.checkPullRequests();
     } finally {
       this.running = false;
+    }
+  }
+
+  /** Toute erreur vaut « illisible » : dans le doute, le module reste inactif. */
+  private async checkChannel(): Promise<ChannelIssue | undefined> {
+    try {
+      if (!(await this.channel.isPublic(this.channelId))) return undefined;
+      this.logger.error("module inactif : salon d'alertes public", { code: 'salon-public' });
+      return 'salon-public';
+    } catch (error) {
+      this.logger.error("module inactif : permissions du salon d'alertes illisibles", {
+        code: errorCode(error) ?? 'erreur',
+      });
+      return 'salon-illisible';
     }
   }
 
