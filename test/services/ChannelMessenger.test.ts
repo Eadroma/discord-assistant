@@ -14,6 +14,7 @@ import {
   DiscordChannelMessenger,
   InvalidChannelError,
   InvalidMessageError,
+  InvalidPayloadError,
   PublicChannelError,
   type ChannelsClient,
 } from '../../src/services/ChannelMessenger.js';
@@ -565,6 +566,71 @@ describe('DiscordChannelMessenger : post et edit (#86)', () => {
       const down = embedChannel({ error: network });
       await expect(act(down.messenger, CHANNEL_ID)).rejects.toBe(network);
     });
+  });
+
+  it('limites de Discord : refus clair avant tout appel, pour post et edit', async () => {
+    const long = (length: number) => embed('t').setDescription('x'.repeat(length));
+    const big = long(4096).addFields(
+      { name: 'a', value: 'x'.repeat(1000) },
+      { name: 'b', value: 'x'.repeat(1000) },
+    );
+    const six = Array.from({ length: 6 }, (_, i) => button(`jour:${String(i)}`));
+    const cases = [
+      [{ embed: embed('x'), buttons: six }, 'trop-de-boutons'],
+      // `EmbedBuilder` refuse déjà plus de 4096 : un encadré construit autrement passe par ici.
+      [
+        { embed: new EmbedBuilder({ description: 'x'.repeat(4097) }), buttons: [] },
+        'encadre-trop-long',
+      ],
+      [{ embed: big, buttons: [] }, 'encadre-trop-long'],
+    ] as const;
+    const { client, messenger, calls } = embedChannel();
+    for (const [message, code] of cases) {
+      for (const sent of [
+        messenger.post(CHANNEL_ID, message),
+        messenger.edit(CHANNEL_ID, MESSAGE_ID, message),
+      ]) {
+        const error = await sent.catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(InvalidPayloadError);
+        expect(error).toMatchObject({ code });
+      }
+    }
+    await expect(
+      messenger.post(CHANNEL_ID, { content: 'x'.repeat(2001), buttons: [] }),
+    ).rejects.toMatchObject({ code: 'texte-trop-long' });
+    expect(client.fetchedChannels).toEqual([]);
+    expect(calls).toEqual([]);
+
+    // Aux limites exactes, le message part.
+    await messenger.post(CHANNEL_ID, {
+      content: 'x'.repeat(2000),
+      embed: long(4096),
+      buttons: six.slice(1),
+    });
+    expect(calls).toEqual(['send']);
+  });
+
+  it('sans encadré : post envoie le texte seul, edit garde l’encadré et retire les boutons', async () => {
+    const { messenger, messages, read } = embedChannel();
+    await messenger.post(CHANNEL_ID, { content: 'texte', buttons: [] });
+    expect(messages.get(MESSAGE_ID)).toEqual({
+      content: 'texte',
+      components: [],
+      allowedMentions: NO_MENTION,
+    });
+    await messenger.post(CHANNEL_ID, { embed: embed('un'), buttons: [button('jour:1')] });
+    await messenger.edit(CHANNEL_ID, MESSAGE_ID, { buttons: [] });
+    expect(read()).toMatchObject({ titles: ['un'], components: [], allowedMentions: NO_MENTION });
+  });
+
+  it('messageUrl : lien avec le serveur du salon ; refuse un id mal formé ou un DM', async () => {
+    const { messenger } = embedChannel();
+    await expect(messenger.messageUrl(CHANNEL_ID, MESSAGE_ID)).resolves.toBe(
+      `https://discord.com/channels/${GUILD_ID}/${CHANNEL_ID}/${MESSAGE_ID}`,
+    );
+    await expect(messenger.messageUrl(CHANNEL_ID, 'x')).rejects.toBeInstanceOf(InvalidMessageError);
+    const dm = withChannel(fakeChannel({ dm: true }).channel).messenger;
+    await expect(dm.messageUrl(CHANNEL_ID, MESSAGE_ID)).rejects.toBeInstanceOf(InvalidChannelError);
   });
 
   it('edit : message supprimé ou id mal formé donne message-invalide, sans id', async () => {

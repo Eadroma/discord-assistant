@@ -42,6 +42,12 @@ export class FakeChannelMessenger implements ChannelMessenger {
     return Promise.resolve();
   }
 
+  public messageUrl(channelId: string, messageId: string): Promise<string> {
+    return Promise.resolve(
+      `https://discord.com/channels/400000000000000004/${channelId}/${messageId}`,
+    );
+  }
+
   public isPublic(channelId: string): Promise<boolean> {
     this.visibilityChecks.push(channelId);
     return this.visibility instanceof Error

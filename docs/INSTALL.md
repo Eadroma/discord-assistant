@@ -58,7 +58,7 @@ Les alertes citent des noms de dépôts, des titres de PR et des messages de com
 
 1. Crée un salon textuel, par exemple `#alertes-ci`, dans le serveur du bot.
 2. **Modifier le salon**, **Permissions** : sur `@everyone`, croix rouge sur **Voir le salon** (le salon devient privé). Ajoute ton compte avec **Voir le salon**.
-3. Ajoute le rôle du bot, coche verte sur **Voir le salon** et **Envoyer des messages**. Rien d'autre.
+3. Ajoute le rôle du bot, coche verte sur **Voir le salon**, **Envoyer des messages** et **Intégrer des liens** (Embed Links). Rien d'autre.
 4. Vérifie avec **Voir le serveur en tant que rôle** sur `@everyone` : le salon ne doit pas apparaître.
 
 Le bot vérifie à chaque démarrage que `@everyone` ne voit pas le salon (permissions de base du serveur, puis permissions du salon). Sinon, les alertes restent inactives et le DM de santé l'indique :
@@ -69,7 +69,9 @@ Corrige, puis redémarre le service : le contrôle n'est fait qu'au démarrage. 
 
 **Aucun autre rôle que le tien et celui du bot ne doit avoir Voir le salon.** Le contrôle ne porte que sur `@everyone`. Par exemple, un rôle « Membre » qu'un bot d'accueil attribue à tous les membres rend le salon public s'il a **Voir le salon**, et le bot ne le détecte pas. Après chaque changement de permissions, refais le point 4 et relis la liste des rôles et des membres du salon.
 
-Sans **Envoyer des messages** sur ce salon, ou si **Voir le salon** est retiré après le démarrage, les alertes ne partent pas (elles restent à envoyer et repartent quand le droit est rendu), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
+**Mise à jour depuis une version sans encadré :** ajoute **Intégrer des liens** au rôle du bot sur ce salon **avant** de déployer. Le bot n'avait pas besoin de ce droit jusque-là.
+
+Sans **Envoyer des messages** ou **Intégrer des liens** sur ce salon, ou si **Voir le salon** est retiré après le démarrage, les alertes et les notifications ne partent pas (elles restent à envoyer et repartent si le droit est rendu le jour même ; les alertes de la veille sont effacées à minuit), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
 
 ---
 
@@ -170,7 +172,7 @@ Si le jeton fuit : console Upstash, **REST API**, **Reset** du jeton, puis rempl
 
 Tous les trois utilisent le jeton GitHub de l'étape 3.
 
-- **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules (espaces, virgule finale et doublons ignorés). Chaque minute (`ALERTS_POLL_CRON`), le bot écrit dans le salon « CI en échec sur `main` » une fois par run en échec, et « CI verte · aucun changement demandé sur GitHub » une fois par nouvelle tête de PR qui remplit ces deux conditions. Le premier passage prend l'existant comme base, sans alerte.
+- **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules (espaces, virgule finale et doublons ignorés). Chaque minute (`ALERTS_POLL_CRON`), le bot met à jour **un seul message par jour** (jour de `TZ`), un encadré de 5 alertes par page : « CI en échec » une fois par run en échec sur `main`, « CI verte » quand `main` revient au vert, et « CI verte » avec le numéro de PR une fois par nouvelle tête de PR à CI verte sans changement demandé sur GitHub. Les boutons « ◀ Plus récentes » et « Plus anciennes ▶ » changent de page, pour `OWNER_USER_ID` seulement. Un message séparé, donc une notification, part seulement quand `main` passe du vert au rouge : tant qu'un de ses workflows reste rouge, les échecs suivants n'en envoient pas. Le lendemain, l'encadré garde son contenu et perd ses boutons. Le premier passage prend l'existant comme base, sans alerte.
 - **`/pr`** : `DISCORD_GUILD_ID` (étape 2) et le scope `applications.commands` (étape 1.2). La commande liste tes PR ouvertes avec CI, relectures et ancienneté. Seul `OWNER_USER_ID` peut la lancer ; la réponse est éphémère (toi seul la vois).
 - **Bilan des PR des agents** : chaque lundi à 9 h (`AGENTS_REPORT_CRON`), un DM sur les PR de la semaine précédente signées par un agent, reconnues au texte `AGENT_PR_MARKER` dans leur description (par défaut, la ligne d'attribution « Generated with [Claude Code] »). Vide, elle vaut la valeur par défaut ; une valeur posée de moins de 8 caractères arrête le bot au démarrage. N'importe qui peut recopier ce texte dans une PR publique : cela ne fausse que le bilan.
 - **Briefing du matin et `/today`** : chaque jour à 9 h (`BRIEFING_CRON`, dans `TZ`), un DM avec le nombre de PR ouvertes et de brouillons, les contrôles de sites réussis depuis minuit, le nombre de messages de contact reçus depuis minuit (jamais leur contenu) et les événements du jour en cours ou à venir. Seules les sources configurées apparaissent ; une source en erreur affiche « données indisponibles » sans bloquer les autres. Il s'active dès que l'agenda, les modules GitHub, les sites ou le contact sont configurés, et ne remplace pas l'agenda de 7 h 30 ni le récap du soir. Avec `DISCORD_GUILD_ID`, `/today` donne le même briefing à jour, en éphémère, sans DM ; seul `OWNER_USER_ID` peut la lancer.
@@ -413,7 +415,7 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | DM « Liste des sites illisible » avec le code `307` | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
 | `/pr` ou `/today` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
 | `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
-| Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
+| Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon**, **Envoyer des messages** et **Intégrer des liens** (étape 1.4) |
 | DM de santé : `ci-pr-alerts` : salon d'alertes public | `@everyone` peut voir le salon : rends-le privé, puis redémarre le service (étape 1.4) |
 | DM de santé : `ci-pr-alerts` : permissions du salon d'alertes illisibles | mauvais `ALERTS_CHANNEL_ID`, bot sans **Voir le salon**, ou erreur de Discord au démarrage : corrige, puis redémarre le service (étape 1.4) |
 | DM de santé : `alerts` : configuration incomplète, manque `GITHUB_TOKEN` | les alertes demandent aussi `GITHUB_USERNAME` et `GITHUB_TOKEN` (étape 3) |

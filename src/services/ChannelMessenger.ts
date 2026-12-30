@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  embedLength,
   PermissionFlagsBits,
   type ButtonBuilder,
   type Channel,
@@ -10,14 +11,22 @@ import {
 import { errorCode } from '../core/Logger.js';
 import { splitMessage } from '../format/split.js';
 
-/** Message encadré, avec ses boutons sur une ligne : 5 au plus (limite de Discord), ou aucun. */
+/** Limites de Discord, vérifiées avant tout appel (voir {@link InvalidPayloadError}). */
+export const MAX_BUTTONS = 5;
+export const MAX_CONTENT = 2000;
+export const MAX_DESCRIPTION = 4096;
+/** Titre, description, champs, auteur et pied de l'encadré, ensemble. */
+export const MAX_EMBED = 6000;
+
+/** Message encadré, avec ses boutons sur une ligne : {@link MAX_BUTTONS} au plus, ou aucun. */
 export interface EmbedMessage {
-  readonly embed: EmbedBuilder;
+  /** Absent : `edit` laisse l'encadré tel quel, `post` n'envoie que le texte. */
+  readonly embed?: EmbedBuilder;
   readonly buttons: readonly ButtonBuilder[];
 }
 
 export interface PostedMessage extends EmbedMessage {
-  /** Texte au-dessus de l'encadré, 2000 caractères au plus (il n'est pas découpé). */
+  /** Texte au-dessus de l'encadré, {@link MAX_CONTENT} caractères au plus (il n'est pas découpé). */
   readonly content?: string;
 }
 
@@ -37,7 +46,8 @@ export interface ChannelMessenger {
    * Poste un message encadré dans le salon `channelId` et renvoie son id, à garder pour
    * {@link edit}. Le salon doit être privé, ce qui est vérifié à chaque appel : lève
    * {@link PublicChannelError} si `@everyone` le voit, {@link InvalidChannelError} si on ne peut pas
-   * le savoir ou si le bot ne peut pas y écrire d'encadré (Embed Links compris).
+   * le savoir ou si le bot ne peut pas y écrire d'encadré (Embed Links compris). Lève
+   * {@link InvalidPayloadError}, avant tout appel, si le message dépasse une limite de Discord.
    */
   post(channelId: string, message: PostedMessage): Promise<string>;
 
@@ -47,6 +57,12 @@ export interface ChannelMessenger {
    * {@link post}, et {@link InvalidMessageError} si l'id est mal formé ou le message supprimé.
    */
   edit(channelId: string, messageId: string, message: EmbedMessage): Promise<void>;
+
+  /**
+   * Lien vers le message `messageId` du salon `channelId`. Lève {@link InvalidMessageError} si l'id
+   * est mal formé, {@link InvalidChannelError} si le salon est introuvable ou hors d'un serveur.
+   */
+  messageUrl(channelId: string, messageId: string): Promise<string>;
 
   /**
    * Vrai si `@everyone` peut voir le salon `channelId` : permissions de base du rôle dans le
@@ -93,6 +109,18 @@ export class InvalidMessageError extends Error {
   }
 }
 
+/** Message qui dépasse une limite de Discord : refusé ici, au lieu de l'erreur 50035 de l'API. */
+export class InvalidPayloadError extends Error {
+  public override readonly name = 'InvalidPayloadError';
+
+  public constructor(
+    public readonly code: 'trop-de-boutons' | 'texte-trop-long' | 'encadre-trop-long',
+    limit: number,
+  ) {
+    super(`message refusé : ${code} (${String(limit)} au plus)`);
+  }
+}
+
 export interface DiscordChannelMessengerDeps {
   readonly client: ChannelsClient;
 }
@@ -130,6 +158,7 @@ export class DiscordChannelMessenger implements ChannelMessenger {
   }
 
   public async post(channelId: string, message: PostedMessage): Promise<string> {
+    checkLimits(message);
     const channel = await this.privateChannel(channelId);
     const { content } = message;
     const sent = await translate(async (): Promise<{ readonly id: string }> =>
@@ -140,9 +169,17 @@ export class DiscordChannelMessenger implements ChannelMessenger {
 
   public async edit(channelId: string, messageId: string, message: EmbedMessage): Promise<void> {
     if (!SNOWFLAKE.test(messageId)) throw new InvalidMessageError();
+    checkLimits(message);
     const channel = await this.privateChannel(channelId);
     // Par l'id, sans lire le message : le bot n'a pas besoin de Read Message History.
     await translate(() => channel.messages.edit(messageId, payload(message)));
+  }
+
+  public async messageUrl(channelId: string, messageId: string): Promise<string> {
+    if (!SNOWFLAKE.test(messageId)) throw new InvalidMessageError();
+    const channel = await this.fetch(channelId);
+    if (!channel || channel.isDMBased()) throw new InvalidChannelError();
+    return `https://discord.com/channels/${channel.guild.id}/${channelId}/${messageId}`;
   }
 
   public async isPublic(channelId: string): Promise<boolean> {
@@ -198,10 +235,22 @@ export class DiscordChannelMessenger implements ChannelMessenger {
   }
 }
 
+/** Refuse un message que Discord rejetterait. La taille se mesure en unités UTF-16. */
+function checkLimits({ content = '', embed, buttons }: PostedMessage): void {
+  if (buttons.length > MAX_BUTTONS) throw new InvalidPayloadError('trop-de-boutons', MAX_BUTTONS);
+  if (content.length > MAX_CONTENT) throw new InvalidPayloadError('texte-trop-long', MAX_CONTENT);
+  if ((embed?.data.description?.length ?? 0) > MAX_DESCRIPTION) {
+    throw new InvalidPayloadError('encadre-trop-long', MAX_DESCRIPTION);
+  }
+  if (embed !== undefined && embedLength(embed.data) > MAX_EMBED) {
+    throw new InvalidPayloadError('encadre-trop-long', MAX_EMBED);
+  }
+}
+
 /** Partie commune à `post` et `edit`. `components: []` retire les boutons d'un message modifié. */
 function payload({ embed, buttons }: EmbedMessage) {
   return {
-    embeds: [embed],
+    ...(embed === undefined ? {} : { embeds: [embed] }),
     components:
       buttons.length === 0 ? [] : [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)],
     allowedMentions: { parse: [] },

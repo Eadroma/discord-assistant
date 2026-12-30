@@ -17,6 +17,7 @@ import { WeeklyReport } from './modules/WeeklyReport.js';
 import { DailyBriefing } from './modules/DailyBriefing.js';
 import { GoogleCalendarClient } from './services/CalendarClient.js';
 import { DiscordChannelMessenger } from './services/ChannelMessenger.js';
+import { DailyAlerts } from './services/DailyAlerts.js';
 import { DailyCounters } from './services/DailyCounters.js';
 import { DependabotRestClient } from './services/DependabotClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
@@ -197,20 +198,29 @@ export function pendingPrsModule(
 
 /** Alertes CI et PR dans le salon `ALERTS_CHANNEL_ID`, si la section alerts existe (avec github). */
 export function alertsModule(
-  config: Pick<Config, 'alerts' | 'github'>,
+  config: Pick<Config, 'alerts' | 'github' | 'timezone'>,
   pullRequests: PullRequestClient | undefined,
   client: ChannelsClient,
   logger: Logger,
   state: StateStore,
 ): CiPrAlerts | undefined {
   if (!config.alerts || !config.github || pullRequests === undefined) return undefined;
+  const channel = new DiscordChannelMessenger({ client });
+  const alertsLogger = logger.child('ci-pr-alerts');
   return new CiPrAlerts({
     pullRequests,
     github: new GitHubHttp({ token: config.github.token }),
-    channel: new DiscordChannelMessenger({ client }),
+    channel,
+    daily: new DailyAlerts({
+      channel,
+      channelId: config.alerts.channelId,
+      state,
+      timezone: config.timezone,
+      logger: alertsLogger,
+    }),
     state,
     config: config.alerts,
-    logger: logger.child('ci-pr-alerts'),
+    logger: alertsLogger,
   });
 }
 
