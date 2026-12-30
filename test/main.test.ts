@@ -366,6 +366,10 @@ describe('buildModules : bilan de la semaine', () => {
     expect(field('contact', 'counters')).toBe(weekly);
     expect((field('github-recap', 'weekly') as { counters: unknown }).counters).toBe(weekly);
     expect(field('sites', 'counters')).toBe(weekly);
+    // Le récap lit les changelogs avec le même client de PR que le bilan des agents.
+    expect((field('github-recap', 'changelog') as { pullRequests: unknown }).pullRequests).toBe(
+      field('agents-weekly-report', 'pullRequests'),
+    );
     expect((weekly as { state: unknown }).state).toBe(state);
   });
 

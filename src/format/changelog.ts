@@ -1,0 +1,53 @@
+/** Lignes d'attribution, souvent en fin de description : elles ne remplissent pas la section. */
+const ATTRIBUTION = /^(?:🤖 Generated with|[Cc]o-[Aa]uthored-[Bb]y:)/u;
+const OPEN = '<!--';
+const CLOSE = '-->';
+
+/**
+ * Texte de la section `## Changelog` d'une description de PR, jusqu'au `## ` suivant, sans
+ * commentaires HTML ni lignes d'attribution ; `undefined` si elle est absente ou vide.
+ * Même règle que `.github/scripts/changelog-check.sh` (contrôle CI) : `test/format/changelog.test.ts`
+ * compare les deux. Seule source côté TypeScript. Texte de tiers : à échapper avant affichage.
+ */
+export function extractChangelog(body: string): string | undefined {
+  const kept: string[] = [];
+  let inSection = false;
+  let inComment = false;
+
+  for (let line of body.split('\n')) {
+    if (inComment) {
+      const end = line.indexOf(CLOSE);
+      if (end < 0) continue;
+      line = line.slice(end + CLOSE.length);
+      inComment = false;
+    }
+    for (let start = line.indexOf(OPEN); start >= 0; start = line.indexOf(OPEN)) {
+      const before = line.slice(0, start);
+      const end = line.indexOf(CLOSE, start + OPEN.length);
+      if (end >= 0) {
+        line = before + line.slice(end + CLOSE.length);
+      } else if (inSection || before.trim() === '') {
+        line = before;
+        inComment = true;
+      } else {
+        break; // « <!-- » cité au milieu d'une phrase, hors de la section : pas un commentaire
+      }
+    }
+
+    if (line.startsWith('## ')) {
+      if (inSection) break;
+      inSection = line.slice(3).trim() === 'Changelog';
+      continue;
+    }
+    const text = line.trim();
+    if (inSection && text !== '' && !ATTRIBUTION.test(text)) kept.push(text);
+  }
+
+  const text = kept.join('\n');
+  return /[\p{L}\p{N}]/u.test(text) ? text : undefined;
+}
+
+/** « Aucun changement visible » : casse, espaces et point final ignorés. */
+export function isNoVisibleChange(changelog: string): boolean {
+  return /^aucun changement visible ?\.?$/i.test(changelog.replace(/\s+/g, ' ').trim());
+}

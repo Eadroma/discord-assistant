@@ -29,9 +29,20 @@ export class FakePullRequestClient implements PullRequestClient {
       : Promise.resolve(status);
   }
 
-  public listPullRequestsClosedBetween(from: Date, to: Date): Promise<ClosedPullRequests> {
-    this.calls.push(`closed:${from.toISOString()}..${to.toISOString()}`);
-    return this.answer(this.closed);
+  /** Rend les PR de `closed` fermées dans `[from, to[`, comme le vrai client. */
+  public listPullRequestsClosedBetween(
+    from: Date,
+    to: Date,
+    options?: { readonly details?: boolean },
+  ): Promise<ClosedPullRequests> {
+    const suffix = options?.details === false ? ':sans-détail' : '';
+    this.calls.push(`closed:${from.toISOString()}..${to.toISOString()}${suffix}`);
+    return this.answer({
+      ...this.closed,
+      pullRequests: this.closed.pullRequests.filter(
+        (pr) => pr.closedAt >= from && pr.closedAt < to,
+      ),
+    });
   }
 
   private answer<T>(value: T): Promise<T> {

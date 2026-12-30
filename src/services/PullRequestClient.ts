@@ -74,8 +74,15 @@ export interface PullRequestClient {
   listOpenPullRequests(): Promise<OpenPullRequests>;
   /** CI de la tête, relectures et date d'ouverture. Lève `GitHubError('invalid-repo')` si besoin. */
   getPullRequestStatus(repo: string, number: number): Promise<PullRequestStatus>;
-  /** PR fusionnées ou fermées dans `[from, to[` : une seule recherche, puis le détail de chacune. */
-  listPullRequestsClosedBetween(from: Date, to: Date): Promise<ClosedPullRequests>;
+  /**
+   * PR fusionnées ou fermées dans `[from, to[` : une seule recherche, puis le détail de chacune.
+   * `details: false` s'en tient à la recherche : les nombres de commits sont `undefined`.
+   */
+  listPullRequestsClosedBetween(
+    from: Date,
+    to: Date,
+    options?: { readonly details?: boolean },
+  ): Promise<ClosedPullRequests>;
 }
 
 export interface GitHubPullRequestClientDeps {
@@ -161,7 +168,11 @@ export class GitHubPullRequestClient implements PullRequestClient {
     };
   }
 
-  public async listPullRequestsClosedBetween(from: Date, to: Date): Promise<ClosedPullRequests> {
+  public async listPullRequestsClosedBetween(
+    from: Date,
+    to: Date,
+    { details = true }: { readonly details?: boolean } = {},
+  ): Promise<ClosedPullRequests> {
     if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from >= to) {
       throw new GitHubError('invalid-range');
     }
@@ -194,7 +205,7 @@ export class GitHubPullRequestClient implements PullRequestClient {
     const pullRequests = await Promise.all(
       found.map(async (pr, i) => ({
         ...pr,
-        ...(i < MAX_DETAILED
+        ...(details && i < MAX_DETAILED
           ? await this.commitCounts(pr.repo, pr.number, pr.createdAt)
           : { commitsAfterFirstReview: undefined, commitsAfterOpen: undefined }),
       })),

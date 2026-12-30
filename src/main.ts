@@ -9,7 +9,7 @@ import { CalendarRecap } from './modules/CalendarRecap.js';
 import { CiPrAlerts } from './modules/CiPrAlerts.js';
 import { ContactNotifier, type ContactHistory } from './modules/ContactNotifier.js';
 import { DependabotAlerts } from './modules/DependabotAlerts.js';
-import { GitHubRecap } from './modules/GitHubRecap.js';
+import { GitHubRecap, type GitHubRecapDeps } from './modules/GitHubRecap.js';
 import { PendingPrs } from './modules/PendingPrs.js';
 import { ServiceIncidents } from './modules/ServiceIncidents.js';
 import { SiteMonitor } from './modules/SiteMonitor.js';
@@ -82,6 +82,7 @@ export function githubModule(
   messenger: OwnerMessenger & EmbedMessenger,
   logger: Logger,
   counters?: DailyCounters,
+  changelog?: GitHubRecapDeps['changelog'],
 ): GitHubRecap | undefined {
   if (!config.github) return undefined;
   return new GitHubRecap({
@@ -100,6 +101,7 @@ export function githubModule(
     config: config.github,
     logger: logger.child('github-recap'),
     weekly: counters && { counters, timezone: config.timezone },
+    changelog,
   });
 }
 
@@ -160,7 +162,7 @@ export function dependabotModule(
   });
 }
 
-/** Client des PR (lecture seule), partagé par `/pr`, les alertes et le bilan des agents. */
+/** Client des PR (lecture seule), partagé par le récap, le briefing, `/pr`, les alertes et le bilan des agents. */
 export function pullRequestClient(
   config: Pick<Config, 'github'>,
   logger: Logger,
@@ -339,7 +341,7 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   const calendar = config.calendar && GoogleCalendarClient.fromServiceAccount(config.calendar);
   const optional: (Module | undefined)[] = [
     contactModule(config, messenger, logger, client, state, counters),
-    githubModule(config, messenger, logger, counters),
+    githubModule(config, messenger, logger, counters, pullRequests && { pullRequests, state }),
     calendarModule(config, messenger, logger, calendar),
     sitesModule(config, messenger, logger, state, counters),
     dependabotModule(config, messenger, logger, state),

@@ -3,6 +3,7 @@ import { GitHubRecap } from '../../src/modules/GitHubRecap.js';
 import {
   GitHubError,
   GitHubRestClient,
+  MAX_COMMIT_LOOKUPS,
   MAX_ENRICHED,
   type FetchLike,
 } from '../../src/services/GitHubClient.js';
@@ -161,7 +162,12 @@ describe('GitHubRestClient', () => {
       expect.objectContaining({
         kind: 'push',
         branch: 'main',
-        commits: { count: 5, messages: ['c5', 'c4', 'c3'] },
+        // Sans SHA dans la réponse, l'appartenance à une PR est inconnue : titres gardés.
+        commits: {
+          count: 5,
+          messages: ['c5', 'c4', 'c3'],
+          pullRequests: { outside: ['c5', 'c4', 'c3'], outsideCount: undefined, open: [] },
+        },
       }),
       expect.objectContaining({
         kind: 'pull_request',
@@ -174,6 +180,134 @@ describe('GitHubRestClient', () => {
       expect(call.init.headers).toMatchObject({ Authorization: `Bearer ${TOKEN}` });
       expect(call.url).not.toContain(TOKEN);
     }
+  });
+
+  describe('commits d’un push triés selon leur PR', () => {
+    const sha = (n: number): string => String(n).padStart(40, '0');
+    const range = (from: number, to: number): number[] =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+    /** Un push par liste de commits (anciens d'abord) ; `pulls` répond à `commits/{sha}/pulls`. */
+    function pushes(
+      lists: number[][],
+      pulls: (n: number) => Response,
+      prCommits: (pr: number) => Response = () => json({}, 404),
+      total?: number,
+    ) {
+      return client((url) => {
+        if (url === eventsPath(1)) {
+          return json(
+            lists.map((_, i) =>
+              event('PushEvent', '2026-12-25T10:00:00Z', {
+                ref: 'refs/heads/main',
+                before: SHA_A,
+                head: sha(9000 + i),
+              }),
+            ),
+          );
+        }
+        const compared = /\/compare\/.*\.\.\.0*(\d+)$/.exec(url)?.[1];
+        if (compared !== undefined) {
+          const list = lists[Number(compared) - 9000] ?? [];
+          return json({
+            total_commits: total ?? list.length,
+            commits: list.map((n) => ({ sha: sha(n), commit: { message: `m${String(n)}` } })),
+          });
+        }
+        const commit = /\/commits\/0*(\d+)\/pulls/.exec(url)?.[1];
+        if (commit !== undefined) return pulls(Number(commit));
+        const pr = /\/pulls\/(\d+)\/commits/.exec(url)?.[1];
+        return pr === undefined ? json({}, 404) : prCommits(Number(pr));
+      });
+    }
+    const shas = (list: number[]): Response => json(list.map((n) => ({ sha: sha(n) })));
+    const lookups = (calls: { url: string }[]): number =>
+      calls.filter((c) => c.url.includes('/commits/')).length;
+
+    it('fusion : deux lectures pour toute la PR ; un commit direct plus ancien garde son titre', async () => {
+      // 1 : direct ; 2 à 20 : commits de la PR 7 ; 21 : commit de fusion. Puis la branche seule.
+      const { github, calls } = pushes(
+        [range(1, 21), range(2, 20)],
+        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed' }]),
+        () => shas(range(2, 20)),
+      );
+      const [merge, branch] = await github.listEventsSince(SINCE);
+      expect(merge).toMatchObject({
+        commits: { count: 21, pullRequests: { outside: ['m1'], outsideCount: 1, open: [] } },
+      });
+      expect(branch).toMatchObject({
+        commits: { count: 19, pullRequests: { outside: [], outsideCount: 0, open: [] } },
+      });
+      expect(lookups(calls)).toBe(2); // 21 et 1
+      expect(calls.filter((c) => /\/pulls\/\d+\/commits/.test(c.url))).toHaveLength(1);
+    });
+
+    it('PR encore ouverte : ses commits, pas ceux venus de main', async () => {
+      const { github } = pushes(
+        [range(1, 5)],
+        (n) => json(n === 1 ? [{ number: 3, state: 'closed' }] : [{ number: 7, state: 'open' }]),
+        (pr) => shas(pr === 7 ? range(2, 5) : [1]),
+      );
+      const [push] = await github.listEventsSince(SINCE);
+      expect(push).toMatchObject({
+        commits: {
+          pullRequests: { outside: [], outsideCount: 0, open: [5, 4, 3, 2].map(sha) },
+        },
+      });
+    });
+
+    it('commits d’une PR illisibles : chaque commit est demandé à part', async () => {
+      const { github, logger } = pushes(
+        [[1, 2, 3]],
+        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed' }]),
+        () => json({}, 502),
+      );
+      const [push] = await github.listEventsSince(SINCE);
+      expect(push).toMatchObject({
+        commits: { pullRequests: { outside: ['m1'], outsideCount: 1 } },
+      });
+      expect(logger.byLevel('warn').map((e) => e.context)).toEqual([{ code: '502', failures: 1 }]);
+    });
+
+    it('appartenance illisible : derniers titres gardés, nombre inconnu, le dépôt n’est plus demandé', async () => {
+      const { github, calls, logger } = pushes([range(1, 5), range(6, 9)], () => json({}, 502));
+      for (const push of await github.listEventsSince(SINCE)) {
+        expect(push).toMatchObject({ commits: { pullRequests: { outsideCount: undefined } } });
+        if (push.kind === 'push') {
+          expect(push.commits?.pullRequests?.outside).toEqual(push.commits?.messages);
+        }
+      }
+      expect(lookups(calls)).toBe(1);
+      expect(logger.byLevel('warn').map((e) => e.context)).toEqual([{ code: '502', failures: 1 }]);
+    });
+
+    it('GitHub en panne pour plusieurs lectures : un seul avertissement, code et nombre d’échecs', async () => {
+      const { github, logger } = pushes(
+        [[1], [2], [3], [4]],
+        (n) => json([{ number: n, state: 'closed' }]),
+        () => json({}, 503),
+      );
+      await github.listEventsSince(SINCE);
+      expect(logger.byLevel('warn')).toEqual([
+        expect.objectContaining({
+          message: 'PR des commits non vérifiées',
+          context: { code: '503', failures: 4 },
+        }),
+      ]);
+    });
+
+    it(`au plus ${String(MAX_COMMIT_LOOKUPS)} lectures par récap ; au-delà, ou liste coupée, nombre inconnu`, async () => {
+      const many = pushes([range(1, 100)], () => json([]));
+      const [push] = await many.github.listEventsSince(SINCE);
+      expect(lookups(many.calls)).toBe(MAX_COMMIT_LOOKUPS);
+      const pullRequests = { outside: ['m100', 'm99', 'm98'], outsideCount: undefined };
+      expect(push).toMatchObject({ commits: { count: 100, pullRequests } });
+
+      const cut = pushes([[1, 2]], () => json([]), undefined, 300);
+      expect((await cut.github.listEventsSince(SINCE))[0]).toMatchObject({
+        commits: { count: 300, pullRequests: { outsideCount: undefined } },
+      });
+    });
   });
 
   it('repli : un enrichissement en échec garde la ligne courte et journalise un warn sans URL ni jeton', async () => {
