@@ -24,7 +24,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | Module | Services reçus | Sortie |
 |---|---|---|
 | ContactNotifier | historique du salon, StateStore, DailyCounters | DM |
-| GitHubRecap | GitHubClient, RepoActivityClient, DailyCounters | DM |
+| GitHubRecap | GitHubClient, RepoActivityClient, PullRequestClient (phrases « ## Changelog » des PR fusionnées du jour), DailyCounters | DM |
 | DailyBriefing (`/today`) | CalendarClient, PullRequestClient, DailyCounters selon configuration | DM à 9 h (`BRIEFING_CRON`) et réponse éphémère avec `DISCORD_GUILD_ID` |
 | CalendarRecap | CalendarClient | DM |
 | DependabotAlerts | DependabotClient, StateStore | DM |
@@ -36,7 +36,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | WeeklyReport | DailyCounters | DM |
 | BotHealth | GitHubTokenClient, StateStore | DM |
 
-Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonFileStateStore` et un seul `DailyCounters` sont créés dans `main.ts` et partagés ; un seul `PullRequestClient` sert au briefing, à `/pr`, aux alertes et au bilan des agents.
+Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonFileStateStore` et un seul `DailyCounters` sont créés dans `main.ts` et partagés ; un seul `PullRequestClient` sert au récap du soir, au briefing, à `/pr`, aux alertes et au bilan des agents.
 1. `src/index.ts` (point d'entrée, compilé en `dist/index.js`) crée le logger et appelle `main()`. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services (hors `ConsoleLogger` dans `index.ts`, pour journaliser un échec de démarrage).
 2. `Bot.start()` : pour chaque module, appelle d'abord `start()` ; s'il échoue, le module est désactivé (journalisé « module <nom> désactivé », ni tâches, ni événements, pas de `stop()`) et les autres démarrent normalement ; s'il réussit, planifie ses `tasks` via `Scheduler` (nom `module:tâche`) et l'ajoute à la répartition. Ensuite, abonne une seule fois chaque événement Discord écouté par au moins un module actif (`ready` d'un module = événement discord.js `clientReady`), puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules actifs dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token, ownerUserId, guildId? }` ; `client` est l'interface `BotClient` que `Client` satisfait. Si un module a des commandes, `Bot.start()` exige `guildId` et `ownerUserId` (sinon `ConfigError`), puis enregistre toutes les commandes sur ce serveur en un appel. `main.ts` n'enregistre `PendingPrs` que si `DISCORD_GUILD_ID` est posé et la section github présente.
 3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
@@ -110,7 +110,7 @@ src/
     PendingPrs.ts            # commande /pr
     AgentsWeeklyReport.ts    # bilan hebdomadaire des PR des agents (AGENT_PR_MARKER)
   format/health.ts           # texte du DM de BotHealth : noms de modules, noms de variables, codes SAFE_CODE
-  format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé)
+  format/                    # fonctions pures de mise en forme (split.ts : découpage à 2000 caractères ; agenda.ts : récap agenda et bornes du jour dans TZ ; markdown.ts : escapeMarkdown partagé ; changelog.ts : section « ## Changelog » d'une PR)
 test/                        # tests Vitest, même arborescence que src/ (test/core/Bot.test.ts…)
 test/doubles/                # FakeClient, FakeLogger, FakeMessenger, FakeScheduler, InMemoryStateStore, FakeGitHubClient, FakeCalendarClient
 deploy/
@@ -166,7 +166,7 @@ Sens des dépendances : `modules/` → interfaces de `services/`, `format/`, `co
 
 ## 9 bis. CI
 GitHub Actions sur chaque PR et sur `main` : `npm ci`, `format:check`, `lint`, `test`, `build`. Node 22. Aucun secret. `permissions: contents: read`, actions épinglées par SHA, `persist-credentials: false`.
-`changelog.yml` (job `changelog`, nom à garder stable) échoue si la section `## Changelog` de la description de la PR est absente, vide ou dépasse 300 caractères ; il se relance quand la description change. Règle dans `.github/scripts/changelog-check.sh`, testée par `test/changelog-check.test.ts`. La description est un texte de tiers : elle passe par `env: BODY`, jamais par `${{ }}` dans `run:`.
+`changelog.yml` (job `changelog`, nom à garder stable) échoue si la section `## Changelog` de la description de la PR est absente, vide ou dépasse 300 caractères ; il se relance quand la description change. Règle dans `.github/scripts/changelog-check.sh`, testée par `test/changelog-check.test.ts`. `src/format/changelog.ts` applique la même règle pour le récap du soir ; `test/format/changelog.test.ts` compare les deux : les modifier ensemble. La description est un texte de tiers : elle passe par `env: BODY`, jamais par `${{ }}` dans `run:`.
 Prettier ignore les `*.md` (tableaux alignés à la main).
 
 ## 10. Pièges connus

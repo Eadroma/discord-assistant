@@ -1,15 +1,18 @@
 import type { GitHubConfig } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
+import { dayBounds, localDate } from '../format/agenda.js';
 import {
   formatGitHubRecapEmbed,
   formatGitHubUnavailable,
   NO_GITHUB_ACTIVITY,
+  type MergedPullRequest,
   type RecapMessage,
 } from '../format/github.js';
 import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import { GitHubError, type GitHubClient, type GitHubEvent } from '../services/GitHubClient.js';
 import type { EmbedMessenger, OwnerMessenger } from '../services/OwnerMessenger.js';
+import type { PullRequestClient } from '../services/PullRequestClient.js';
 import type { OthersActivity, RepoActivityClient } from '../services/RepoActivityClient.js';
 
 export interface GitHubRecapDeps {
@@ -24,11 +27,21 @@ export interface GitHubRecapDeps {
   readonly now?: () => Date;
   /** Compteurs du bilan de la semaine (#31) ; absent = rien n'est compté. */
   readonly weekly?: { readonly counters: DailyCounters; readonly timezone: string } | undefined;
+  /** PR fusionnées du jour (fuseau `TZ`) et leur changelog (#74) ; absent = commits seulement. */
+  readonly changelog?:
+    | {
+        readonly pullRequests: Pick<PullRequestClient, 'listPullRequestsClosedBetween'>;
+        readonly timezone: string;
+      }
+    | undefined;
 }
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** Chaque jour (`GITHUB_RECAP_CRON`), envoie en DM l'activité GitHub des dernières 24 h. */
+/**
+ * Chaque jour (`GITHUB_RECAP_CRON`), envoie en DM l'activité GitHub des dernières 24 h, avec la
+ * phrase « ## Changelog » des PR fusionnées depuis minuit.
+ */
 export class GitHubRecap implements Module {
   public readonly name = 'github-recap';
   public readonly tasks: readonly ScheduledTask[];
@@ -38,9 +51,11 @@ export class GitHubRecap implements Module {
   private readonly logger: Logger;
   private readonly now: () => Date;
   private readonly weekly: GitHubRecapDeps['weekly'];
+  private readonly changelog: GitHubRecapDeps['changelog'];
 
   public constructor(deps: GitHubRecapDeps) {
     this.weekly = deps.weekly;
+    this.changelog = deps.changelog;
     this.github = deps.github;
     this.activity = deps.activity;
     this.messenger = deps.messenger;
@@ -54,11 +69,12 @@ export class GitHubRecap implements Module {
     const since = new Date(now.getTime() - WINDOW_MS);
     let message: RecapMessage | undefined;
     try {
-      const [events, others] = await Promise.all([
+      const [events, others, merged] = await Promise.all([
         this.github.listEventsSince(since),
         this.othersSince(since),
+        this.mergedToday(now),
       ]);
-      message = formatGitHubRecapEmbed(events, others);
+      message = formatGitHubRecapEmbed(events, others, merged);
       this.logger.info('récap GitHub prêt', { events: events.length });
       await this.count(events, others, now);
     } catch (error) {
@@ -116,6 +132,29 @@ export class GitHubRecap implements Module {
       this.logger.warn('compteurs de la semaine non enregistrés', {
         code: errorCode(error) ?? 'erreur',
       });
+    }
+  }
+
+  /**
+   * PR fusionnées dans la journée locale, de la plus ancienne à la plus récente. Liste vide si le
+   * client manque ou échoue : le récap montre alors les commits, comme sans changelog.
+   */
+  private async mergedToday(now: Date): Promise<MergedPullRequest[]> {
+    if (this.changelog === undefined) return [];
+    const { pullRequests, timezone } = this.changelog;
+    try {
+      const { timeMin, timeMax } = dayBounds(localDate(now, timezone), timezone);
+      const closed = await pullRequests.listPullRequestsClosedBetween(
+        new Date(timeMin),
+        new Date(timeMax),
+      );
+      return closed.pullRequests
+        .filter((pr) => pr.merged)
+        .sort((a, b) => a.closedAt.getTime() - b.closedAt.getTime());
+    } catch (error) {
+      // Seul le code : ni dépôt, ni titre, ni URL.
+      this.logger.warn('changelogs des PR omis', { code: errorCode(error) ?? 'erreur' });
+      return [];
     }
   }
 

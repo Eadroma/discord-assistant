@@ -1,0 +1,117 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { extractChangelog, isNoVisibleChange } from '../../src/format/changelog.js';
+
+const path = (relative: string): string => fileURLToPath(new URL(relative, import.meta.url));
+const SCRIPT = path('../../.github/scripts/changelog-check.sh');
+const TEMPLATE = readFileSync(path('../../.github/pull_request_template.md'), 'utf8');
+
+/** Longueur du texte vu par le contrôle CI, ou `undefined` si la section est absente ou vide. */
+function ciLength(body: string): number | undefined {
+  const env = { PATH: process.env.PATH, BODY: body };
+  const { stdout } = spawnSync('bash', [SCRIPT], { env, encoding: 'utf8' });
+  if (/absente\.|vide\./.test(stdout)) return undefined;
+  const length = /(\d+) caractères/.exec(stdout)?.[1];
+  if (length === undefined) throw new Error(`sortie inattendue : ${stdout}`);
+  return Number(length);
+}
+
+/** Vérifie le texte extrait, et que le contrôle CI lit la même chose. */
+function expectChangelog(body: string, expected: string | undefined): void {
+  expect(extractChangelog(body)).toBe(expected);
+  expect(ciLength(body)).toBe(expected === undefined ? undefined : Array.from(expected).length);
+}
+
+// Mêmes cas que test/changelog-check.test.ts, chacun passé aussi au script du contrôle CI.
+describe('extractChangelog : même règle que changelog-check.sh', () => {
+  it.each([
+    ['corps vide', ''],
+    ['autres sections seulement', '## Quoi\nUn correctif.\n\n## Tests\nVerts.'],
+    ['autre niveau de titre', '### Changelog\nUn correctif.'],
+    ['titre qui commence pareil', '## Changelog technique\nUn correctif.'],
+    ['section entière en commentaire', '<!--\n## Changelog\nUn correctif.\n-->'],
+    ['rien après le titre', '## Changelog'],
+    ['lignes vides', '## Changelog\n\n  \n\t\n## Tests\nVerts.'],
+    ['ponctuation seule', '## Changelog\n-\n\n---'],
+    ['emoji seul', '## Changelog\n🎉'],
+    ['modèle non rempli', TEMPLATE],
+    ['modèle non rempli, en CRLF', TEMPLATE.replaceAll('\n', '\r\n')],
+    [
+      'commentaire sur plusieurs lignes',
+      '## Changelog\n<!-- aide\n\n## Titre\nsuite -->\n## Tests\nOk',
+    ],
+    [
+      'commentaire multiligne en CRLF',
+      '## Changelog\r\n<!-- aide\r\nsuite\r\n-->\r\n## Tests\r\nOk',
+    ],
+    ['commentaire jamais fermé', '## Changelog\n<!-- aide\nUn correctif.'],
+  ])('absente ou vide : %s', (_name, body) => {
+    expectChangelog(body, undefined);
+  });
+
+  it.each([
+    ['LF', '## Changelog\nAucun changement visible', 'Aucun changement visible'],
+    [
+      'CRLF',
+      '## Quoi\r\nX\r\n\r\n## Changelog\r\n\r\nLe bot répond.\r\n\r\n## Tests\r\nY',
+      'Le bot répond.',
+    ],
+    ['modèle rempli', `${TEMPLATE}\nLe bot répond.\n`, 'Le bot répond.'],
+    [
+      'texte autour des commentaires',
+      '## Changelog\n<!-- a --> Le bot <!-- b\nc --> répond.',
+      'Le bot\nrépond.',
+    ],
+    [
+      '« <!-- » cité avant la section',
+      '## Quoi\nGère `<!--`.\n\n## Changelog\nLe bot répond.',
+      'Le bot répond.',
+    ],
+    ['sous-titre gardé', '## Changelog\n### Bot\nLe bot répond.', '### Bot\nLe bot répond.'],
+    ['espaces autour du titre', '##   Changelog  \nLe bot répond.', 'Le bot répond.'],
+    ['deuxième section ignorée', '## Changelog\nUn.\n## Changelog\nDeux.', 'Un.'],
+  ])('remplie : %s', (_name, body, expected) => {
+    expectChangelog(body, expected);
+  });
+
+  it.each([
+    ['signature', '🤖 Generated with [Claude Code](https://claude.com/claude-code)'],
+    ['co-auteur', 'Co-Authored-By: Exemple <exemple@example.com>'],
+    ['co-auteur, casse de GitHub', 'Co-authored-by: Exemple <exemple@example.com>'],
+  ])("ignore une ligne d'attribution : %s", (_name, line) => {
+    expectChangelog(`## Changelog\n\n${line}\n`, undefined);
+    expectChangelog(`${TEMPLATE}\n${line}`.replaceAll('\n', '\r\n'), undefined);
+    expectChangelog(`## Changelog\nLe bot répond.\n\n${line}\n`, 'Le bot répond.');
+  });
+
+  it('compte les mêmes caractères que le contrôle CI, à la limite et au-delà', () => {
+    const other = 'x'.repeat(400);
+    const wrap = (text: string): string =>
+      `## Quoi\n${other}\n## Changelog\n<!-- ${other} -->\n${text}\r\n## Tests\n${other}`;
+    for (const text of ['é'.repeat(300), `a${'🎉'.repeat(299)}`, 'é'.repeat(301)]) {
+      expectChangelog(wrap(text), text);
+    }
+  });
+
+  it('texte hostile : rendu tel quel, à échapper par l’appelant', () => {
+    const hostile = '$(touch pwned) `x` "; \' \\ *\n::error::pirate';
+    expectChangelog(`## Changelog\n${hostile}`, hostile);
+  });
+});
+
+describe('isNoVisibleChange', () => {
+  it.each([
+    'Aucun changement visible',
+    'Aucun changement visible.',
+    'AUCUN  changement\nvisible .',
+    'aucun changement visible',
+  ])('oui : %j', (text) => {
+    expect(isNoVisibleChange(text)).toBe(true);
+  });
+
+  it.each(['Aucun changement visible sauf le titre.', 'Le bot répond.', ''])('non : %j', (text) => {
+    expect(isNoVisibleChange(text)).toBe(false);
+  });
+});

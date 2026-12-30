@@ -3,10 +3,12 @@ import { NO_GITHUB_ACTIVITY } from '../../src/format/github.js';
 import { GitHubRecap } from '../../src/modules/GitHubRecap.js';
 import { DailyCounters } from '../../src/services/DailyCounters.js';
 import { GitHubError, type GitHubEvent } from '../../src/services/GitHubClient.js';
+import type { ClosedPullRequest } from '../../src/services/PullRequestClient.js';
 import { FakeGitHubClient } from '../doubles/FakeGitHubClient.js';
 import { FakeRepoActivityClient } from '../doubles/FakeRepoActivityClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
+import { FakePullRequestClient } from '../doubles/FakePullRequestClient.js';
 import { InMemoryStateStore } from '../doubles/InMemoryStateStore.js';
 
 const NOW = new Date('2026-12-25T20:00:00Z');
@@ -278,5 +280,118 @@ describe('GitHubRecap : compteurs du bilan de la semaine', () => {
     expect(messenger.embeds).toHaveLength(1);
     expect(messenger.embeds[0]?.embed.fields.map((f) => f.name)).toContain('octo/prive');
     expect(logger.byLevel('warn')[0]?.context).toEqual({ code: 'EIO' });
+  });
+});
+
+describe('GitHubRecap : changelogs des PR fusionnées', () => {
+  function pr(number: number, fields: Partial<ClosedPullRequest> = {}): ClosedPullRequest {
+    return {
+      repo: 'octo/alpha',
+      number,
+      title: `Titre ${String(number)}`,
+      url: `https://github.com/octo/alpha/pull/${String(number)}`,
+      merged: true,
+      createdAt: NOW,
+      closedAt: NOW,
+      body: `## Changelog\nPhrase ${String(number)}.`,
+      commitsAfterFirstReview: undefined,
+      commitsAfterOpen: undefined,
+      ...fields,
+    };
+  }
+
+  function setupWithPrs(now = NOW, withClient = true) {
+    const github = new FakeGitHubClient();
+    github.events = [
+      {
+        kind: 'push',
+        repo: 'octo/alpha',
+        createdAt: NOW,
+        branch: 'main',
+        commits: { count: 1, messages: ['fix: un'] },
+      },
+      {
+        kind: 'pull_request',
+        repo: 'octo/alpha',
+        createdAt: NOW,
+        action: 'merged',
+        number: 2,
+        title: 'Titre 2',
+        url: 'https://github.com/octo/alpha/pull/2',
+      },
+    ];
+    const pullRequests = new FakePullRequestClient();
+    const messenger = new FakeMessenger();
+    const logger = new FakeLogger();
+    const counters = new DailyCounters(new InMemoryStateStore());
+    const timezone = 'Europe/Paris';
+    const recap = new GitHubRecap({
+      github,
+      messenger,
+      config: { cron: '0 21 * * *' },
+      logger,
+      now: () => now,
+      weekly: { counters, timezone },
+      changelog: withClient ? { pullRequests, timezone } : undefined,
+    });
+    return { pullRequests, messenger, logger, counters, recap };
+  }
+
+  it('lit la journée locale, garde les PR fusionnées, dans l’ordre des fusions', async () => {
+    const { pullRequests, messenger, counters, recap } = setupWithPrs();
+    pullRequests.closed = {
+      pullRequests: [
+        pr(2),
+        pr(3, { merged: false }),
+        pr(1, { closedAt: new Date('2026-12-25T08:00:00Z') }),
+      ],
+      truncated: false,
+    };
+    await recap.sendRecap();
+    expect(pullRequests.calls).toEqual([
+      'closed:2026-12-24T23:00:00.000Z..2026-12-25T23:00:00.000Z',
+    ]);
+    expect(messenger.embeds[0]?.embed.fields).toEqual([
+      {
+        name: 'octo/alpha',
+        value: [
+          '- Phrase 1. ([\\#1](https://github.com/octo/alpha/pull/1))',
+          '- Phrase 2. ([\\#2](https://github.com/octo/alpha/pull/2))',
+          '- 1 commit',
+        ].join('\n'),
+      },
+    ]);
+    // Compteurs du récap et de la semaine : ceux des événements, comme avant.
+    expect(messenger.embeds[0]?.content).toBe(
+      'Récap GitHub : 1 commit, 1 PR fusionnée sur 1 dépôt',
+    );
+    expect(await counters.sum(['2026-12-25'], '')).toEqual({
+      commits: 1,
+      mergedPrs: 1,
+      'repo:octo/alpha': 1,
+    });
+  });
+
+  it('un jour de changement d’heure dure 25 h', async () => {
+    const { pullRequests, recap } = setupWithPrs(new Date('2026-10-25T20:00:00Z'));
+    await recap.sendRecap();
+    expect(pullRequests.calls).toEqual([
+      'closed:2026-10-24T22:00:00.000Z..2026-10-25T23:00:00.000Z',
+    ]);
+  });
+
+  it('lecture des PR en échec : récap identique à celui sans changelog, code seul au journal', async () => {
+    const failing = setupWithPrs();
+    failing.pullRequests.error = Object.assign(new Error('octo/prive'), { code: '403' });
+    await failing.recap.sendRecap();
+    const without = setupWithPrs(NOW, false);
+    await without.recap.sendRecap();
+    expect(failing.messenger.embeds).toHaveLength(1);
+    expect(failing.messenger.embeds).toEqual(without.messenger.embeds);
+    expect(failing.messenger.sent).toEqual([]);
+    expect(failing.logger.byLevel('warn')).toEqual([
+      expect.objectContaining({ message: 'changelogs des PR omis', context: { code: '403' } }),
+    ]);
+    expect(JSON.stringify(failing.logger.entries)).not.toContain('prive');
   });
 });
