@@ -8,6 +8,7 @@ import {
   CiPrAlerts,
   MAIN_KEY,
   MAX_PRS_PER_TICK,
+  MAX_RED_WORKFLOWS,
   PRS_KEY,
   RUNS_KEY,
   type CiPrAlertsConfig,
@@ -735,7 +736,7 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
     await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
     const url = `https://discord.com/channels/400000000000000004/${CHANNEL_ID}/900000000000000001`;
-    const text = `🔴 **CI en échec sur \`main\`** · \`projet\` · [Voir les alertes du jour](${url})`;
+    const text = `🔴 **CI en échec sur \`main\`** · \`projet\` · CI · [Voir les alertes du jour](${url})`;
     expect(notifications(channel)).toEqual([text, text]);
     expect(embedsPosted(channel)).toHaveLength(1);
     expect(ids(channel)).toEqual(['11', '12', '13']);
@@ -759,7 +760,7 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     expect(notifications(channel)).toHaveLength(2);
   });
 
-  it('autre workflow : sa réussite ne rend pas main vert, son échec ne notifie pas', async () => {
+  it('autre workflow : sa réussite ne rend pas main vert, son échec notifie (#94)', async () => {
     const { channel, poll } = await started();
     const red = inWorkflow(1, run(11, 'failure'));
     await poll(red);
@@ -767,7 +768,7 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     expect(total(channel)).toBe(1);
     await poll(inWorkflow(2, run(13, 'failure')), inWorkflow(2, run(12, 'success')), red);
     expect(total(channel)).toBe(2);
-    expect(notifications(channel)).toHaveLength(1);
+    expect(notifications(channel)).toHaveLength(2);
   });
 
   it('rouge puis vert entre deux passages : dans l’encadré, sans notification', async () => {
@@ -872,6 +873,226 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
       expect(channel.posted).toEqual([]);
     },
   );
+});
+
+describe('CiPrAlerts : rouge suivi par workflow (#94)', () => {
+  /** Run du workflow `workflow`, nommé `W<workflow>` sauf indication contraire. */
+  const wf = (workflow: number, id: number, conclusion: string, name = `W${String(workflow)}`) => ({
+    ...run(id, conclusion),
+    workflow_id: workflow,
+    name,
+  });
+
+  /** Module dont la base des runs est prise, avec cet état de `main` ; `poll` comme ci-dessus. */
+  function withMain(main?: unknown, known: readonly string[] = []) {
+    const state = new InMemoryStateStore({ [RUNS_KEY]: JSON.stringify({ [REPO]: known }) });
+    if (main !== undefined) state.values.set(MAIN_KEY, JSON.stringify({ [REPO]: main }));
+    return restart(state);
+  }
+
+  function restart(state: InMemoryStateStore) {
+    const env = setup({ state });
+    const poll = async (...runs: unknown[]) => {
+      env.github.runs.set(REPO, runs);
+      await env.alerts.tick();
+    };
+    const stored = () =>
+      (JSON.parse(state.values.get(MAIN_KEY) ?? '{}') as Record<string, unknown>)[REPO];
+    return { ...env, poll, stored };
+  }
+
+  /** Refuse les notifications, pas l'encadré ; renvoie de quoi rétablir l'envoi. */
+  function refuseNotifications(channel: FakeChannelMessenger): () => void {
+    const post = channel.post.bind(channel);
+    channel.post = (id, message) =>
+      message.embed ? post(id, message) : Promise.reject(new InvalidChannelError());
+    return () => {
+      channel.post = post;
+    };
+  }
+
+  /** Nom du workflow de chaque notification (`-` s'il manque). */
+  const named = (channel: FakeChannelMessenger) =>
+    notifications(channel).map((text) => / · (W\d+) · /.exec(text)?.[1] ?? '-');
+
+  it('A rouge puis de nouveau en échec : 1 notification', async () => {
+    const { channel, poll } = withMain();
+    await poll(wf(1, 11, 'failure'));
+    await poll(wf(1, 12, 'failure'), wf(1, 11, 'failure'));
+    expect(total(channel)).toBe(2);
+    expect(named(channel)).toEqual(['W1']);
+  });
+
+  it('A reste rouge, puis B passe au rouge : 1 notification, qui nomme B', async () => {
+    const { channel, poll } = withMain();
+    const a = wf(1, 11, 'failure');
+    await poll(a);
+    await poll(wf(2, 12, 'failure'), a);
+    await poll(wf(2, 12, 'failure'), a);
+    expect(named(channel)).toEqual(['W1', 'W2']);
+  });
+
+  it('un seul commit fait échouer 2 workflows dans le même passage : 2 notifications, une par workflow', async () => {
+    const { channel, poll } = withMain();
+    const commit = { head_sha: SHA_2, head_commit: { message: 'fix: un seul commit' } };
+    const runs = [
+      { ...wf(2, 12, 'failure'), ...commit },
+      { ...wf(1, 11, 'failure'), ...commit },
+    ];
+    await poll(...runs);
+    await poll(...runs);
+    expect(named(channel)).toEqual(['W1', 'W2']);
+    expect(total(channel)).toBe(2);
+  });
+
+  it('retour au vert de A : B reste rouge, sans « CI rétablie », et ne notifie pas de nouveau', async () => {
+    const { channel, poll, stored } = withMain();
+    await poll(wf(2, 12, 'failure'), wf(1, 11, 'failure'));
+    await poll(wf(1, 13, 'success'), wf(2, 12, 'failure'));
+    expect(stored()).toEqual({ red: { '2': 12 }, notify: {} });
+    expect(description(channel)).not.toContain('CI rétablie');
+    await poll(wf(2, 14, 'failure'), wf(1, 13, 'success'), wf(2, 12, 'failure'));
+    expect(named(channel)).toEqual(['W1', 'W2']);
+    await poll(wf(2, 15, 'success'));
+    expect(description(channel)).toContain('1 CI rétablie');
+  });
+
+  it('retour au vert de A : la notification de B encore à envoyer part, pas celle de A', async () => {
+    const { channel, poll, stored } = withMain();
+    const accept = refuseNotifications(channel);
+    await poll(wf(2, 12, 'failure'), wf(1, 11, 'failure'));
+    expect(stored()).toEqual({ red: { '1': 11, '2': 12 }, notify: { '1': 'W1', '2': 'W2' } });
+    accept();
+    await poll(wf(1, 13, 'success'), wf(2, 12, 'failure'), wf(1, 11, 'failure'));
+    expect(named(channel)).toEqual(['W2']);
+    expect(stored()).toEqual({ red: { '2': 12 }, notify: {} });
+  });
+
+  it('A rouge, vert, rouge pendant que B reste rouge : 2 notifications pour A', async () => {
+    const { channel, poll } = withMain();
+    const b = wf(2, 10, 'failure');
+    await poll(b);
+    await poll(wf(1, 11, 'failure'), b);
+    await poll(wf(1, 12, 'success'), b);
+    await poll(wf(1, 13, 'failure'), b);
+    expect(named(channel)).toEqual(['W2', 'W1', 'W1']);
+  });
+
+  it('redémarrage avant l’envoi : la notification part ensuite, avec son nom, une seule fois', async () => {
+    const first = withMain();
+    refuseNotifications(first.channel);
+    await first.poll(wf(1, 11, 'failure'));
+    const second = restart(first.state);
+    await second.poll(wf(1, 11, 'failure'));
+    await second.poll(wf(1, 11, 'failure'));
+    expect(named(second.channel)).toEqual(['W1']);
+  });
+
+  it('ancien état déjà notifié : ni notification, ni « CI rétablie » au premier passage', async () => {
+    const { channel, poll, stored } = withMain({ red: { '1': 11, '2': 12 }, notify: false }, [
+      '12',
+      '11',
+    ]);
+    const old = [wf(2, 12, 'failure'), wf(1, 11, 'failure')];
+    await poll(...old);
+    expect(channel.posted).toEqual([]);
+    await poll(wf(3, 13, 'failure'), ...old);
+    expect(named(channel)).toEqual(['W3']);
+    expect(stored()).toEqual({ red: { '1': 11, '2': 12, '3': 13 }, notify: {} });
+  });
+
+  it('ancien état vert : aucun message au premier passage', async () => {
+    const { channel, poll } = withMain({ red: {}, notify: false }, ['11']);
+    await poll(wf(1, 12, 'success'), wf(1, 11, 'failure'));
+    expect(channel.posted).toEqual([]);
+  });
+
+  it('ancien état encore à notifier : 1 notification au texte d’avant, puis le nouveau format', async () => {
+    const { channel, poll, stored } = withMain({ red: { '5': 9 }, notify: true }, ['9']);
+    await poll(wf(5, 9, 'failure'));
+    await poll(wf(5, 9, 'failure'));
+    expect(notifications(channel)).toEqual(['🔴 **CI en échec sur `main`** · `projet`']);
+    expect(stored()).toEqual({ red: { '5': 9 }, notify: {} });
+  });
+
+  it('ancien état encore à notifier, 2 workflows toujours rouges : 1 seule notification', async () => {
+    const { channel, poll, stored } = withMain({ red: { '5': 9, '6': 10 }, notify: true }, [
+      '10',
+      '9',
+    ]);
+    await poll(wf(6, 10, 'failure'), wf(5, 9, 'failure'));
+    await poll(wf(6, 10, 'failure'), wf(5, 9, 'failure'));
+    expect(notifications(channel)).toEqual(['🔴 **CI en échec sur `main`** · `projet`']);
+    expect(stored()).toEqual({ red: { '5': 9, '6': 10 }, notify: {} });
+  });
+
+  it('ancien état encore à notifier, 2 workflows rouges dont un repasse au vert : 1 notification', async () => {
+    const { channel, poll } = withMain({ red: { '5': 9, '6': 10 }, notify: true }, ['10', '9']);
+    await poll(wf(5, 11, 'success'), wf(6, 10, 'failure'), wf(5, 9, 'failure'));
+    expect(named(channel)).toEqual(['-']);
+    expect(description(channel)).not.toContain('CI rétablie');
+  });
+
+  it('état relu : ids inconnus ou mal formés ignorés, nom coupé et échappé, ou omis s’il est invalide', async () => {
+    const { channel, poll } = withMain({
+      red: { '1': 11, '2': 12, '3': 13, '01': 14, '1e3': 15, '9007199254740993': 16, '4': -1 },
+      notify: { '1': `*\n@everyone ${'x'.repeat(5000)}`, '2': { a: 1 }, '4': 'W4', '7': 'W7' },
+    });
+    await poll();
+    const [first = '', second] = notifications(channel);
+    expect(notifications(channel)).toHaveLength(2);
+    expect(first).toContain('`projet` · \\* \\@everyone xxx');
+    expect(first.length).toBeLessThan(200);
+    expect(second).toBe('🔴 **CI en échec sur `main`** · `projet`');
+  });
+
+  it.each([null, 'W1', 1, ['W1']])('notify mal formé (%j) : rien à envoyer', async (notify) => {
+    const { channel, poll } = withMain({ red: { '1': 11 }, notify });
+    await poll();
+    expect(channel.posted).toEqual([]);
+  });
+
+  it('nom de workflow très long : coupé à 120 avant d’être stocké', async () => {
+    const { channel, poll, stored } = withMain();
+    refuseNotifications(channel);
+    await poll(wf(1, 11, 'failure', 'w'.repeat(50_000)));
+    expect(stored()).toEqual({ red: { '1': 11 }, notify: { '1': `${'w'.repeat(119)}…` } });
+  });
+
+  it(`${String(MAX_RED_WORKFLOWS)} workflows rouges au plus : l’échec le plus ancien est oublié`, async () => {
+    const ids = Array.from({ length: MAX_RED_WORKFLOWS + 5 }, (_, i) => i + 1);
+    const { poll, stored } = withMain({
+      red: Object.fromEntries(ids.map((id) => [id, 1000 - id])),
+      notify: {},
+    });
+    await poll(wf(900, 2000, 'failure'));
+    const { red } = stored() as { red: Record<string, number> };
+    expect(Object.keys(red)).toHaveLength(MAX_RED_WORKFLOWS);
+    expect(Object.keys(red).slice(-2)).toEqual([String(MAX_RED_WORKFLOWS - 1), '900']);
+  });
+
+  it(`60 workflows rouges stockés, GitHub en erreur : ${String(MAX_RED_WORKFLOWS)} notifications au plus`, async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => i + 1);
+    const { alerts, github, channel } = withMain({
+      red: Object.fromEntries(ids.map((id) => [id, 1000 + id])),
+      notify: Object.fromEntries(ids.map((id) => [id, `W${String(id)}`])),
+    });
+    github.error = new GitHubError('invalid-response');
+    await alerts.tick();
+    expect(notifications(channel)).toHaveLength(MAX_RED_WORKFLOWS);
+  });
+
+  it('état d’un dépôt qui n’est plus surveillé : oublié', async () => {
+    const state = new InMemoryStateStore({
+      [MAIN_KEY]:
+        '{"__proto__":{"red":{"1":1},"notify":true},"o/ancien":{"red":{"1":1},"notify":true}}',
+      [RUNS_KEY]: `{"${REPO}":[]}`,
+    });
+    const { channel, poll } = restart(state);
+    await poll(wf(1, 11, 'failure'));
+    expect(named(channel)).toEqual(['W1']);
+    expect(Object.keys(JSON.parse(state.values.get(MAIN_KEY) ?? '{}') as object)).toEqual([REPO]);
+  });
 });
 
 describe('CiPrAlerts : boutons (#87)', () => {

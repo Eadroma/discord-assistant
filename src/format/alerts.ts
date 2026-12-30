@@ -6,6 +6,8 @@ import { SAFE_URL } from './pendingPrs.js';
 
 /** Longueur maximale d'un texte écrit par l'auteur d'un commit ou d'une PR, en graphèmes. */
 export const MAX_LINE = 120;
+/** Nom de workflow dans la notification : court, pour que le lien reste visible sur mobile. */
+export const MAX_NOTIFIED_WORKFLOW = 40;
 /** Alertes par page de l'encadré. */
 export const ALERTS_PER_PAGE = 5;
 /** Alertes gardées par jour : au-delà, les plus anciennes sont oubliées. */
@@ -162,9 +164,13 @@ function formatAlert(alert: Alert, tz: string, max: number): string {
   return `${head}\n${safeLine(alert.workflow, max)} · \`${alert.sha}\` ${title} · ${link}`;
 }
 
-/** Message séparé quand `main` passe au rouge ; `url` : lien de l'encadré du jour, s'il existe. */
-export function formatMainRed(repo: string, url?: string): string {
-  const text = `🔴 **CI en échec sur \`main\`** · ${repoName(repo)}`;
+/**
+ * Message séparé quand un workflow de `main` passe au rouge ; `workflow` : son nom, coupé à
+ * {@link MAX_NOTIFIED_WORKFLOW}, omis s'il est vide ; `url` : lien de l'encadré du jour, s'il existe.
+ */
+export function formatMainRed(repo: string, workflow: string, url?: string): string {
+  const name = oneLine(workflow) === '' ? '' : ` · ${safeLine(workflow, MAX_NOTIFIED_WORKFLOW)}`;
+  const text = `🔴 **CI en échec sur \`main\`** · ${repoName(repo)}${name}`;
   return url === undefined ? text : `${text} · [Voir les alertes du jour](${url})`;
 }
 

@@ -216,9 +216,9 @@ describe('DailyAlerts : changement de jour', () => {
 
   it('notification en attente après minuit, sans encadré du jour : envoyée sans lien', async () => {
     const { daily, channel } = setup();
-    expect(await daily.notifyMainRed('octo-user/projet')).toBe(true);
+    expect(await daily.notifyMainRed('octo-user/projet', 'Deploy')).toBe(true);
     expect(channel.posted.map((m) => m.message)).toEqual([
-      { content: '🔴 **CI en échec sur `main`** · `projet`', buttons: [] },
+      { content: '🔴 **CI en échec sur `main`** · `projet` · Deploy', buttons: [] },
     ]);
   });
 });
@@ -335,7 +335,7 @@ describe('DailyAlerts : état', () => {
     channel.error = failure('ECONNRESET');
     await daily.add(pr(2, 'TITRE-SECRET'));
     await daily.sync();
-    await daily.notifyMainRed('octo-user/depot-secret');
+    await daily.notifyMainRed('octo-user/depot-secret', 'WORKFLOW-SECRET');
     clock.at = AFTER_MIDNIGHT;
     await daily.sync();
 

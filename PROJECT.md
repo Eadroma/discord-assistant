@@ -30,7 +30,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | DependabotAlerts | DependabotClient, StateStore | DM |
 | SiteMonitor | StatusClient, SiteProber, StateStore, DailyCounters | DM |
 | ServiceIncidents | StatusPageClient, StateStore | DM |
-| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore, DailyAlerts | ChannelMessenger (salon d'alertes privé) : un encadré par jour, une notification quand `main` passe au rouge |
+| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore, DailyAlerts | ChannelMessenger (salon d'alertes privé) : un encadré par jour, une notification par workflow de `main` qui passe au rouge |
 | PendingPrs (`/pr`) | PullRequestClient | réponse éphémère |
 | AgentsWeeklyReport | PullRequestClient | DM |
 | WeeklyReport | DailyCounters | DM |
@@ -55,7 +55,7 @@ Données : rien n'est stocké hors de `STATE_DIR/state.json`. On n'y garde que d
 | `dependabotSeenAlerts`, `dependabotLastError` | DependabotAlerts | alertes déjà signalées (`propriétaire/dépôt#n`), dernier code d'erreur |
 | `sites:list`, `sites:listState`, `sites:state` | SiteMonitor | liste des sites, échecs de sa lecture, état haut/bas |
 | `ciPrAlertsRuns`, `ciPrAlertsPrs` | CiPrAlerts | runs en échec et têtes de PR déjà signalés |
-| `ciPrAlertsMain` | CiPrAlerts | par dépôt : workflows rouges sur `main` (id du workflow, id du run), notification encore à envoyer |
+| `ciPrAlertsMain` | CiPrAlerts | par dépôt de `ALERTS_REPOS` : workflows rouges sur `main` (id du workflow, id du run), 50 au plus, et nom (120 caractères) de ceux dont la notification reste à envoyer, retiré après l'envoi. Validé à la lecture, nom échappé à l'affichage. L'ancien `notify` booléen (avant #94) est encore lu |
 | `alerts:day` | DailyAlerts (encadré de CiPrAlerts) | alertes du jour, 200 au plus : dépôt, id du run ou numéro de PR, état, heure, titre de PR ou première ligne du commit (120 caractères), nom du workflow, SHA court ; id du message de l'encadré. Effacées au changement de jour (`TZ`) et au démarrage. Le lien est reconstruit à l'affichage, pas stocké ; chaque champ est validé ou échappé de nouveau |
 | `weekly:YYYY-MM-DD` | DailyCounters (bilan de la semaine) | nombres, noms de dépôts, ids de sites ; 14 jours |
 | `reportedIncidents.<service>` | ServiceIncidents | ids des incidents déjà signalés |

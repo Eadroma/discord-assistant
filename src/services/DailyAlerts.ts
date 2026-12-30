@@ -130,11 +130,11 @@ export class DailyAlerts {
   }
 
   /**
-   * Prévient, dans un message séparé, que `main` de `repo` est passé au rouge. Le lien de l'encadré
-   * manque si l'alerte date de la veille et que rien n'est encore arrivé aujourd'hui. Faux si
-   * Discord a refusé.
+   * Prévient, dans un message séparé, que `workflow` est passé au rouge sur `main` de `repo` (nom
+   * vide s'il est inconnu). Le lien de l'encadré manque si l'alerte date de la veille et que rien
+   * n'est encore arrivé aujourd'hui. Faux si Discord a refusé.
    */
-  public notifyMainRed(repo: string): Promise<boolean> {
+  public notifyMainRed(repo: string, workflow: string): Promise<boolean> {
     return this.exclusive(async () => {
       const { messageId } = await this.current();
       return this.attempt("échec de la notification dans le salon d'alertes", async () => {
@@ -142,7 +142,7 @@ export class DailyAlerts {
           messageId === undefined
             ? undefined
             : await this.channel.messageUrl(this.channelId, messageId);
-        const content = formatMainRed(repo, url);
+        const content = formatMainRed(repo, workflow, url);
         await this.channel.post(this.channelId, { content, buttons: [] });
       });
     });
