@@ -85,6 +85,17 @@ describe('changelog-check.sh', () => {
     expectSuccess(body);
   });
 
+  it.each([
+    ['signature', '🤖 Generated with [Claude Code](https://claude.com/claude-code)'],
+    ['co-auteur', 'Co-Authored-By: Exemple <exemple@example.com>'],
+    ['co-auteur, casse de GitHub', 'Co-authored-by: Exemple <exemple@example.com>'],
+  ])("ignore une ligne d'attribution : %s", (_name, line) => {
+    expectFailure(`## Changelog\n\n${line}\n`, EMPTY);
+    expectFailure(`${TEMPLATE}\n${line}`.replaceAll('\n', '\r\n'), EMPTY);
+    expectSuccess(`## Changelog\nLe bot répond.\n\n${line}\n`);
+    expectSuccess(`## Changelog\n${'a'.repeat(300)}\n\n${line}\n`);
+  });
+
   it('accepte 300 caractères, accents compris, sans compter le reste du corps', () => {
     const other = 'x'.repeat(400);
     expectSuccess(

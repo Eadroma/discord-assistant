@@ -50,6 +50,8 @@ while IFS= read -r line || [[ -n $line ]]; do
   if $in_section; then
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
+    # Lignes d'attribution, souvent en fin de description : elles ne remplissent pas la section.
+    [[ $line == '🤖 Generated with'* || $line == [Cc]o-[Aa]uthored-[Bb]y:* ]] && continue
     [[ -z $line ]] || text+=${text:+$'\n'}$line
   fi
 done <<<"${BODY:-}"
