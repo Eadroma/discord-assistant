@@ -545,7 +545,7 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     expect(value(recap([mixed]), 'octo/a')).toBe('- 3 commits\n  - fix: un\n  - chore: direct');
   });
 
-  it('commits d’une PR encore ouverte : une ligne de compte, sans titre', () => {
+  it('commits d’une PR encore ouverte : comptés sur la ligne des commits, sans titre', () => {
     const opened = (count: number, open: string[]): GitHubEvent => ({
       ...push,
       commits: {
@@ -555,20 +555,53 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
       },
     });
     expect(value(recap([opened(3, ['a', 'b'])], undefined, []), 'octo/a')).toBe(
-      '- 3 commits, dont 1 hors PR\n  - chore: direct\n  - 2 commits sur des PR encore ouvertes',
+      '- 3 commits, dont 1 hors PR et 2 sur des PR encore ouvertes\n  - chore: direct',
     );
     expect(value(recap([opened(2, ['a'])], undefined, [pr(1, quiet)]), 'octo/a')).toBe(
       [
         'Aucun changement visible (1 PR)',
-        '- 2 commits, dont 1 hors PR',
+        '- 2 commits, dont 1 hors PR et 1 sur une PR encore ouverte',
         '  - chore: direct',
-        '  - 1 commit sur une PR encore ouverte',
       ].join('\n'),
     );
     // Même commit poussé deux fois : compté une fois. PR illisibles : tous les titres, sans compte.
     const twice = [opened(2, ['a']), opened(2, ['a'])];
-    expect(value(recap(twice, undefined, []), 'octo/a')).toContain('1 commit sur une PR');
+    expect(value(recap(twice, undefined, []), 'octo/a')).toContain(
+      '- 4 commits, dont 2 hors PR et 1 sur une PR encore ouverte\n',
+    );
     expect(value(recap(twice), 'octo/a')).not.toContain('encore ouverte');
+  });
+
+  it.each([
+    [7, ['a', 'b'], '- 7 commits, dont 2 sur des PR encore ouvertes'],
+    [7, ['a'], '- 7 commits, dont 1 sur une PR encore ouverte'],
+    // Tous : pas de « dont ».
+    [2, ['a', 'b'], '- 2 commits sur des PR encore ouvertes'],
+    [1, ['a'], '- 1 commit sur une PR encore ouverte'],
+  ])('%i commits, PR encore ouvertes %j : une seule ligne', (count, open, line) => {
+    const commits = { count, messages: ['wip'], pullRequests: sorted([], 0, open) };
+    expect(value(recap([{ ...push, commits }], undefined, []), 'octo/a')).toBe(line);
+  });
+
+  describe('titre selon la fenêtre des PR', () => {
+    const title = (ms: number): string =>
+      recap([push], undefined, [], new Date(at.getTime() - ms), at).embed.title;
+    const hour = 60 * 60_000;
+
+    it('un soir ordinaire, ou PR illisibles : « des dernières 24 h »', () => {
+      for (const ms of [24 * hour - 10 * 60_000, 24 * hour, 24 * hour + 200]) {
+        expect(title(ms)).toBe('Récap GitHub des dernières 24 h');
+      }
+      expect(recap([push]).embed.title).toBe('Récap GitHub des dernières 24 h');
+    });
+
+    it('25 h (passage à l’heure d’hiver, récap en retard) : « des dernières 24 h »', () => {
+      expect(title(25 * hour)).toBe('Récap GitHub des dernières 24 h');
+    });
+
+    it('48 h (un récap manqué) : « depuis le dernier récap »', () => {
+      expect(title(48 * hour)).toBe('Récap GitHub depuis le dernier récap');
+    });
   });
 
   it('une PR n’apparaît qu’une fois, même si les deux fenêtres diffèrent', () => {

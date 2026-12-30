@@ -70,7 +70,7 @@ Le contenu des messages n'est jamais journalisé.
 | Runtime | Node.js LTS | 22 | ARM64 disponible sur Oracle A1 |
 | Discord | discord.js | 14 | référence, Gateway gérée (reconnexion) |
 | Planification | node-cron | dernière stable | option `timezone`, aucune infra |
-| GitHub | `fetch` natif | — | quelques GET REST (events sur 3 pages au plus, puis `compare` et `pulls`, 10 de chaque au plus, `commits/{sha}/pulls`, 60 au plus, et `pulls/{n}/commits` pour savoir quels commits viennent d'une PR), pas besoin d'Octokit |
+| GitHub | `fetch` natif | — | quelques GET REST (events sur 3 pages au plus, puis `compare` et `pulls`, 10 de chaque au plus, `commits/{sha}/pulls` et les pages de `pulls/{n}/commits`, 60 au plus ensemble, pour savoir quels commits viennent d'une PR), pas besoin d'Octokit |
 | Google Agenda | `@googleapis/calendar` + `google-auth-library` | dernière stable | client officiel, léger (pas `googleapis` complet) |
 | Tests | Vitest | dernière stable | comme le portfolio |
 | Lint / format | ESLint + typescript-eslint (`strictTypeChecked`) + Prettier | — | `--max-warnings 0`, `no-floating-promises`, `explicit-member-accessibility` |

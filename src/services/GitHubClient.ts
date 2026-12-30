@@ -14,9 +14,9 @@ export interface PushCommits {
 
 /** Ce que GitHub dit des PR des commits d'un push. */
 export interface PushPullRequests {
-  /** Première ligne des derniers commits hors de toute PR, ou dont la PR n'a pas pu être lue. */
+  /** Première ligne des derniers commits hors PR, ou dont la PR n'a pas pu être lue. */
   readonly outside: readonly string[];
-  /** Nombre de commits hors de toute PR ; `undefined` si un commit n'a pas pu être vérifié. */
+  /** Nombre de commits hors PR (ou d'une PR fermée sans fusion) ; `undefined` si un commit n'a pas pu être vérifié. */
   readonly outsideCount: number | undefined;
   /** SHA des commits d'une PR encore ouverte. */
   readonly open: readonly string[];
@@ -92,7 +92,7 @@ const MAX_PAGES = 3;
 /** Plafond d'appels d'enrichissement par récap (compare pour les pushes, pulls pour les PR). */
 export const MAX_ENRICHED = 10;
 const MESSAGES_PER_PUSH = 3;
-/** Lectures de `commits/{sha}/pulls` par récap, au plus. */
+/** Lectures par récap, au plus : `commits/{sha}/pulls` et pages de `pulls/{n}/commits` ensemble. */
 export const MAX_COMMIT_LOOKUPS = 60;
 const SHA = /^[0-9a-f]{7,40}$/;
 const NULL_SHA = /^0+$/;
@@ -166,26 +166,18 @@ export class GitHubRestClient implements GitHubClient {
     const events = await Promise.all(tasks);
     // L'un après l'autre : les commits d'une PR déjà lue ne sont plus demandés.
     const known = new KnownCommits();
-    const sorted: GitHubEvent[] = [];
     for (const event of events) {
-      const commits = pushed.get(event);
-      sorted.push(
-        event.kind === 'push' && event.commits !== undefined && commits !== undefined
-          ? {
-              ...event,
-              commits: {
-                ...event.commits,
-                pullRequests: await this.sortCommits(
-                  event.repo,
-                  event.commits.count,
-                  commits,
-                  known,
-                ),
-              },
-            }
-          : event,
-      );
+      for (const { sha } of pushed.get(event) ?? []) await this.readPlace(event.repo, sha, known);
     }
+    // Tri après toutes les lectures : une PR fusionnée lue en dernier l'emporte sur une PR ouverte.
+    const sorted = events.map((event): GitHubEvent => {
+      const commits = pushed.get(event);
+      if (event.kind !== 'push' || event.commits === undefined || commits === undefined) {
+        return event;
+      }
+      const pullRequests = sortCommits(event.repo, event.commits.count, commits, known);
+      return { ...event, commits: { ...event.commits, pullRequests } };
+    });
     // Un seul avertissement par récap, même si GitHub est en panne pour chaque commit.
     const [code] = known.failures;
     if (code !== undefined) {
@@ -229,50 +221,16 @@ export class GitHubRestClient implements GitHubClient {
   }
 
   /**
-   * Trie les commits d'un push. C'est GitHub qui dit à quelle PR ils appartiennent : juste aussi
-   * après un squash ou un rebase, qui changent les SHA. Un commit non vérifié garde son titre s'il
-   * est parmi les derniers, et rend le nombre de commits hors PR inconnu.
+   * Lit la place d'un commit si elle est inconnue et si la borne le permet. Lit d'un coup les
+   * commits de sa PR : une fusion de 20 commits demande deux lectures, pas 20.
    */
-  private async sortCommits(
-    repo: string,
-    count: number,
-    commits: readonly PushedCommit[],
-    known: KnownCommits,
-  ): Promise<PushPullRequests> {
-    const places: (CommitPlace | undefined)[] = [];
-    for (const { sha } of commits) places.push(await this.placeOf(repo, sha, known));
-    const outside = commits
-      .filter(
-        (_, i) => places[i] === 'outside' || (places[i] === undefined && i < MESSAGES_PER_PUSH),
-      )
-      .map((c) => c.message)
-      .filter((m) => m !== '');
-    return {
-      outside: outside.slice(0, MESSAGES_PER_PUSH),
-      // `compare` liste 250 commits au plus.
-      outsideCount:
-        commits.length !== count || places.includes(undefined)
-          ? undefined
-          : places.filter((p) => p === 'outside').length,
-      open: commits.flatMap((c, i) => (places[i] === 'open' && c.sha !== undefined ? [c.sha] : [])),
-    };
-  }
-
-  /**
-   * Place d'un commit, ou `undefined` si elle n'a pas pu être lue. Lit d'un coup les commits de sa
-   * PR : une fusion de 20 commits demande deux lectures, pas 20.
-   */
-  private async placeOf(
+  private async readPlace(
     repo: string,
     sha: string | undefined,
     known: KnownCommits,
-  ): Promise<CommitPlace | undefined> {
-    if (sha === undefined) return undefined;
-    const key = `${repo}@${sha}`;
-    const place = known.places.get(key);
-    if (place !== undefined) return place;
-    if (known.failed.has(repo) || known.lookups >= MAX_COMMIT_LOOKUPS) return undefined;
-    known.lookups++;
+  ): Promise<void> {
+    if (sha === undefined || known.places.has(`${repo}@${sha}`)) return;
+    if (known.failed.has(repo) || !known.takeLookup()) return;
     let pulls: Record<string, unknown>[];
     try {
       const body = await this.get(
@@ -284,29 +242,40 @@ export class GitHubRestClient implements GitHubClient {
       // Un dépôt en échec n'est plus demandé : pas une attente par commit.
       known.failed.add(repo);
       known.failures.push(failureCode(error));
-      return undefined;
+      return;
     }
-    const isOpen = (pr: Record<string, unknown>): boolean => pr.state === 'open';
-    const found: CommitPlace =
-      pulls.length === 0 ? 'outside' : pulls.every(isOpen) ? 'open' : 'closed';
-    known.places.set(key, found);
-    for (const pr of pulls) {
-      const number = num(pr, 'number');
-      if (number === undefined || known.read.has(`${repo}#${String(number)}`)) continue;
-      known.read.add(`${repo}#${String(number)}`);
-      for (const other of await this.commitsOf(repo, number, known)) {
-        const otherKey = `${repo}@${other}`;
-        if (!known.places.has(otherKey)) known.places.set(otherKey, isOpen(pr) ? 'open' : 'closed');
+    // Une PR fermée sans fusion ne compte pas, et ses commits ne sont pas lus : ils peuvent être
+    // aussi dans une autre PR.
+    const merged = pulls.filter((pr) => str(pr, 'merged_at') !== undefined);
+    const open = pulls.filter((pr) => pr.state === 'open');
+    known.places.set(
+      `${repo}@${sha}`,
+      merged.length > 0 ? 'merged' : open.length > 0 ? 'open' : 'outside',
+    );
+    for (const [place, prs] of [
+      ['merged', merged],
+      ['open', open],
+    ] as const) {
+      for (const pr of prs) {
+        const number = num(pr, 'number');
+        if (number === undefined || known.read.has(`${repo}#${String(number)}`)) continue;
+        known.read.add(`${repo}#${String(number)}`);
+        for (const other of await this.commitsOf(repo, number, known)) {
+          const key = `${repo}@${other}`;
+          if (place === 'merged' || !known.places.has(key)) known.places.set(key, place);
+        }
       }
     }
-    return found;
   }
 
-  /** SHA des commits d'une PR (300 au plus) ; en cas d'échec, chaque commit est demandé à part. */
+  /**
+   * SHA des commits d'une PR (300 au plus, moins si la borne de lectures est atteinte) ; en cas
+   * d'échec, chaque commit est demandé à part.
+   */
   private async commitsOf(repo: string, number: number, known: KnownCommits): Promise<string[]> {
     const shas: string[] = [];
     try {
-      for (let page = 1; page <= MAX_PAGES; page++) {
+      for (let page = 1; page <= MAX_PAGES && known.takeLookup(); page++) {
         const body = await this.get(
           `/repos/${repo}/pulls/${String(number)}/commits?per_page=${String(PER_PAGE)}&page=${String(page)}`,
         );
@@ -359,8 +328,11 @@ interface PushedCommit {
   readonly message: string;
 }
 
-/** Hors de toute PR, sur une PR encore ouverte, ou sur une PR fusionnée ou fermée. */
-type CommitPlace = 'outside' | 'open' | 'closed';
+/**
+ * Dans une PR fusionnée, sinon dans une PR encore ouverte, sinon hors PR (aucune PR, ou seulement des
+ * PR fermées sans fusion).
+ */
+type CommitPlace = 'outside' | 'open' | 'merged';
 
 /** Ce qui a déjà été lu pendant ce récap (clés `dépôt@sha` et `dépôt#n`). */
 class KnownCommits {
@@ -370,7 +342,43 @@ class KnownCommits {
   public readonly failed = new Set<string>();
   /** Code de chaque lecture en échec. */
   public readonly failures: string[] = [];
-  public lookups = 0;
+  private lookups = 0;
+
+  /** Compte une lecture ; `false` si {@link MAX_COMMIT_LOOKUPS} est atteint : ne pas la faire. */
+  public takeLookup(): boolean {
+    if (this.lookups >= MAX_COMMIT_LOOKUPS) return false;
+    this.lookups++;
+    return true;
+  }
+}
+
+/**
+ * Trie les commits d'un push. C'est GitHub qui dit à quelle PR ils appartiennent : juste aussi
+ * après un squash ou un rebase, qui changent les SHA. Un commit non vérifié garde son titre s'il
+ * est parmi les derniers, et rend le nombre de commits hors PR inconnu.
+ */
+function sortCommits(
+  repo: string,
+  count: number,
+  commits: readonly PushedCommit[],
+  known: KnownCommits,
+): PushPullRequests {
+  const places = commits.map(({ sha }) =>
+    sha === undefined ? undefined : known.places.get(`${repo}@${sha}`),
+  );
+  const outside = commits
+    .filter((_, i) => places[i] === 'outside' || (places[i] === undefined && i < MESSAGES_PER_PUSH))
+    .map((c) => c.message)
+    .filter((m) => m !== '');
+  return {
+    outside: outside.slice(0, MESSAGES_PER_PUSH),
+    // `compare` liste 250 commits au plus.
+    outsideCount:
+      commits.length !== count || places.includes(undefined)
+        ? undefined
+        : places.filter((p) => p === 'outside').length,
+    open: commits.flatMap((c, i) => (places[i] === 'open' && c.sha !== undefined ? [c.sha] : [])),
+  };
 }
 
 /** Bornes d'un push pour `compare`, validées avant d'entrer dans une URL. */
