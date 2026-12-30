@@ -14,6 +14,7 @@ const TOKEN = 'fake-github-token-0123456789';
 const USER = 'octo-user';
 const NOW = new Date('2026-12-25T20:00:00Z');
 const SINCE = new Date('2026-12-24T20:00:00Z');
+const MERGED_AT = '2026-12-25T09:00:00Z';
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 
@@ -223,12 +224,15 @@ describe('GitHubRestClient', () => {
     const shas = (list: number[]): Response => json(list.map((n) => ({ sha: sha(n) })));
     const lookups = (calls: { url: string }[]): number =>
       calls.filter((c) => c.url.includes('/commits/')).length;
+    /** Avec les pages de `pulls/{n}/commits`. */
+    const reads = (calls: { url: string }[]): number =>
+      lookups(calls) + calls.filter((c) => /\/pulls\/\d+\/commits/.test(c.url)).length;
 
     it('fusion : deux lectures pour toute la PR ; un commit direct plus ancien garde son titre', async () => {
       // 1 : direct ; 2 à 20 : commits de la PR 7 ; 21 : commit de fusion. Puis la branche seule.
       const { github, calls } = pushes(
         [range(1, 21), range(2, 20)],
-        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed' }]),
+        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed', merged_at: MERGED_AT }]),
         () => shas(range(2, 20)),
       );
       const [merge, branch] = await github.listEventsSince(SINCE);
@@ -245,7 +249,12 @@ describe('GitHubRestClient', () => {
     it('PR encore ouverte : ses commits, pas ceux venus de main', async () => {
       const { github } = pushes(
         [range(1, 5)],
-        (n) => json(n === 1 ? [{ number: 3, state: 'closed' }] : [{ number: 7, state: 'open' }]),
+        (n) =>
+          json(
+            n === 1
+              ? [{ number: 3, state: 'closed', merged_at: MERGED_AT }]
+              : [{ number: 7, state: 'open' }],
+          ),
         (pr) => shas(pr === 7 ? range(2, 5) : [1]),
       );
       const [push] = await github.listEventsSince(SINCE);
@@ -259,7 +268,7 @@ describe('GitHubRestClient', () => {
     it('commits d’une PR illisibles : chaque commit est demandé à part', async () => {
       const { github, logger } = pushes(
         [[1, 2, 3]],
-        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed' }]),
+        (n) => json(n === 1 ? [] : [{ number: 7, state: 'closed', merged_at: MERGED_AT }]),
         () => json({}, 502),
       );
       const [push] = await github.listEventsSince(SINCE);
@@ -284,7 +293,7 @@ describe('GitHubRestClient', () => {
     it('GitHub en panne pour plusieurs lectures : un seul avertissement, code et nombre d’échecs', async () => {
       const { github, logger } = pushes(
         [[1], [2], [3], [4]],
-        (n) => json([{ number: n, state: 'closed' }]),
+        (n) => json([{ number: n, state: 'closed', merged_at: MERGED_AT }]),
         () => json({}, 503),
       );
       await github.listEventsSince(SINCE);
@@ -306,6 +315,89 @@ describe('GitHubRestClient', () => {
       const cut = pushes([[1, 2]], () => json([]), undefined, 300);
       expect((await cut.github.listEventsSince(SINCE))[0]).toMatchObject({
         commits: { count: 300, pullRequests: { outsideCount: undefined } },
+      });
+    });
+
+    it.each([
+      // Une page par PR : 30 commits vérifiés. Trois pages par PR (pleines) : 15.
+      ['une page par PR', 1, 30],
+      ['trois pages par PR', 100, 15],
+    ])(
+      `jamais plus de ${String(MAX_COMMIT_LOOKUPS)} lectures, pages des PR comprises : %s`,
+      async (_name, size, verified) => {
+        const { github, calls, logger } = pushes(
+          [range(1, 50), range(51, 100)],
+          (n) => json([{ number: n, state: 'closed', merged_at: MERGED_AT }]),
+          (pr) => shas(Array.from({ length: size }, () => pr)),
+        );
+        const [first, second] = await github.listEventsSince(SINCE);
+        expect(reads(calls)).toBe(MAX_COMMIT_LOOKUPS);
+        expect(lookups(calls)).toBe(verified);
+        // Non vérifiés : derniers titres gardés, nombre inconnu. Vérifiés : sans titre.
+        expect(first).toMatchObject({
+          commits: { pullRequests: { outside: [], outsideCount: undefined } },
+        });
+        expect(second).toMatchObject({
+          commits: { pullRequests: { outside: ['m100', 'm99', 'm98'], outsideCount: undefined } },
+        });
+        // La borne n'est pas un échec.
+        expect(logger.byLevel('warn')).toEqual([]);
+      },
+    );
+
+    it('PR fermée sans fusion : ses commits sont hors PR', async () => {
+      const { github } = pushes(
+        [[1, 2, 3]],
+        (n) =>
+          json(
+            n === 3
+              ? [{ number: 8, state: 'closed', merged_at: MERGED_AT }]
+              : [{ number: 7, state: 'closed', merged_at: null }],
+          ),
+        (pr) => shas(pr === 8 ? [3] : [1, 2]),
+      );
+      const [push] = await github.listEventsSince(SINCE);
+      expect(push).toMatchObject({
+        commits: { pullRequests: { outside: ['m2', 'm1'], outsideCount: 2, open: [] } },
+      });
+    });
+
+    it('commit dans plusieurs PR : la fusionnée, sinon l’ouverte, quel que soit l’ordre', async () => {
+      const closed = { number: 1, state: 'closed', merged_at: null };
+      const open = { number: 2, state: 'open', merged_at: null };
+      const merged = { number: 3, state: 'closed', merged_at: MERGED_AT };
+      for (const [prs, opened] of [
+        [[closed, open, merged], []],
+        [[merged, open, closed], []],
+        [[closed, open], [sha(5)]],
+        [[open, closed], [sha(5)]],
+      ] as const) {
+        const { github } = pushes(
+          [[5]],
+          () => json(prs),
+          () => shas([5]),
+        );
+        expect((await github.listEventsSince(SINCE))[0]).toMatchObject({
+          commits: { pullRequests: { outside: [], outsideCount: 0, open: opened } },
+        });
+      }
+    });
+
+    it('PR ouverte lue avant la PR fusionnée qui partage ses commits : la fusionnée l’emporte', async () => {
+      // La PR 2 (ouverte) part de la branche de la PR 3, fusionnée en un seul commit (9).
+      const { github } = pushes(
+        [[1, 2, 5], [9]],
+        (n) =>
+          json([
+            n === 9
+              ? { number: 3, state: 'closed', merged_at: MERGED_AT }
+              : { number: 2, state: 'open', merged_at: null },
+          ]),
+        (pr) => shas(pr === 2 ? [1, 2, 5] : [1, 2]),
+      );
+      const [branch] = await github.listEventsSince(SINCE);
+      expect(branch).toMatchObject({
+        commits: { pullRequests: { outside: [], outsideCount: 0, open: [sha(5)] } },
       });
     });
   });

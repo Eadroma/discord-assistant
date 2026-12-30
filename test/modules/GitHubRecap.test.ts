@@ -512,7 +512,9 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
   });
 
   it('deux récaps manqués : le suivant couvre toute la période', async () => {
-    const { pullRequests, recap, sentText } = setupWithPrs({ last: '2026-12-22T20:00:00.000Z' });
+    const { pullRequests, messenger, recap, sentText } = setupWithPrs({
+      last: '2026-12-22T20:00:00.000Z',
+    });
     pullRequests.closed = {
       pullRequests: [
         pr(6, { closedAt: new Date('2026-12-22T19:59:59Z') }),
@@ -525,6 +527,7 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
     expect(sentText(0)).toMatch(/Phrase 7\..*Phrase 8\./);
     expect(sentText(0)).not.toContain('Phrase 6.');
     expect(pullRequests.calls).toHaveLength(3); // une recherche par jour
+    expect(messenger.embeds[0]?.embed.title).toBe('Récap GitHub depuis le dernier récap');
   });
 
   it('plafond de 7 jours', async () => {

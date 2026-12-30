@@ -14,6 +14,10 @@ import { escapeMarkdown } from './markdown.js';
 
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
 const TITLE = 'Récap GitHub des dernières 24 h';
+/** Titre quand les PR couvrent plus d'un jour : un récap a été manqué. */
+const TITLE_SINCE_LAST = 'Récap GitHub depuis le dernier récap';
+/** 24 h, plus une marge : d'un soir à l'autre, le récap ne part pas à la milliseconde près. */
+const ONE_DAY_MS = (24 * 60 + 5) * 60 * 1000;
 const MESSAGES_SHOWN = 3;
 /** Titres de PR et d'issues (ils portent le lien). */
 const MAX_TEXT = 120;
@@ -99,12 +103,16 @@ export function formatGitHubRecapEmbed(
     ...(merged?.truncated === true ? [field(PARTIAL[0], [PARTIAL[1]])] : []),
     ...(starsForks.length > 0 ? [field(STARS_FORKS, starsForks)] : []),
   ];
-  const fields = fitFields(head, repoFields, tail);
+  const title =
+    merged !== undefined && merged.until.getTime() - merged.since.getTime() > ONE_DAY_MS
+      ? TITLE_SINCE_LAST
+      : TITLE;
+  const fields = fitFields(title, head, repoFields, tail);
   // Jamais d'embed réduit à son titre.
   if (fields.length === 0) return undefined;
   return {
     content: summary(told, repoFields.length, issues.length, others, changelogs),
-    embed: { title: TITLE, color: RECAP_COLOR, fields },
+    embed: { title, color: RECAP_COLOR, fields },
   };
 }
 
@@ -113,6 +121,7 @@ export function formatGitHubRecapEmbed(
  * Les dépôts qui ne tiennent pas sont résumés dans un champ `Autres dépôts`.
  */
 function fitFields(
+  title: string,
   head: readonly EmbedField[],
   repos: readonly EmbedField[],
   tail: readonly EmbedField[],
@@ -122,15 +131,15 @@ function fitFields(
     const more =
       hidden > 0 ? [field(OTHER_REPOS, [`${plural(hidden, 'dépôt', 'dépôts')} de plus`])] : [];
     const fields = [...head, ...repos.slice(0, shown), ...more, ...tail];
-    if (fields.length <= EMBED_LIMITS.fields && embedLength(fields) <= EMBED_LIMITS.total) {
+    if (fields.length <= EMBED_LIMITS.fields && embedLength(title, fields) <= EMBED_LIMITS.total) {
       return fields;
     }
   }
   return [...head, ...tail];
 }
 
-function embedLength(fields: readonly EmbedField[]): number {
-  return fields.reduce((sum, f) => sum + f.name.length + f.value.length, TITLE.length);
+function embedLength(title: string, fields: readonly EmbedField[]): number {
+  return fields.reduce((sum, f) => sum + f.name.length + f.value.length, title.length);
 }
 
 /** Un champ dont les lignes sont gardées tant qu'elles tiennent dans 1024, puis « … et N autres ». */
@@ -356,8 +365,9 @@ function starsAndForks(others: OthersActivity | undefined): string[] {
 }
 
 /**
- * « N commits », puis les titres : tous, ou avec `outsidePrOnly` ceux des commits hors de toute PR
- * (si GitHub a pu le dire), avec leur nombre et celui des commits d'une PR encore ouverte.
+ * « N commits », puis les titres : tous, ou avec `outsidePrOnly` ceux des commits hors PR (si GitHub
+ * a pu le dire). La première ligne donne alors leur nombre et celui des commits d'une PR encore
+ * ouverte : « 7 commits, dont 1 hors PR et 2 sur des PR encore ouvertes ».
  */
 function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean, titles = true): string[] {
   if (pushes.length === 0) return [];
@@ -373,11 +383,19 @@ function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean, titles 
     0,
   );
   if (detailed.length > 0) {
-    parts.push(plural(commits, 'commit', 'commits'));
-    // Une partie seulement est hors PR ; rien si le nombre n'est pas sûr.
-    if (outside !== undefined && outside > 0 && outside < commits) {
-      parts.push(`dont ${String(outside)} hors PR`);
-    }
+    // Par SHA : un commit poussé sur deux branches ne compte qu'une fois.
+    const open = new Set(sorted.flatMap((p) => p?.open ?? [])).size;
+    const onOpen = open > 1 ? 'sur des PR encore ouvertes' : 'sur une PR encore ouverte';
+    const total = plural(commits, 'commit', 'commits');
+    const some = [
+      // Une partie seulement est hors PR ; rien si le nombre n'est pas sûr.
+      ...(outside !== undefined && outside > 0 && outside < commits
+        ? [`${String(outside)} hors PR`]
+        : []),
+      ...(open > 0 ? [`${String(open)} ${onOpen}`] : []),
+    ];
+    if (open > 0 && open === commits) parts.push(`${total} ${onOpen}`);
+    else parts.push(total, ...(some.length > 0 ? [`dont ${some.join(' et ')}`] : []));
   }
   if (undetailed > 0) {
     const branches = [
@@ -394,16 +412,9 @@ function pushLines(pushes: readonly PushEvent[], outsidePrOnly: boolean, titles 
     )
     .filter((m) => m.trim() !== '')
     .slice(0, MESSAGES_SHOWN);
-  // Par SHA : un commit poussé sur deux branches ne compte qu'une fois.
-  const open = new Set(sorted.flatMap((p) => p?.open ?? [])).size;
   return [
     `- ${parts.join(', ')}`,
     ...(titles ? messages : []).map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),
-    ...(open > 0
-      ? [
-          `  - ${plural(open, 'commit sur une PR encore ouverte', 'commits sur des PR encore ouvertes')}`,
-        ]
-      : []),
   ];
 }
 
