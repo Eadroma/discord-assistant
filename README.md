@@ -171,6 +171,8 @@ The bot holds a permanent Gateway connection, so it needs an always-on machine. 
 
 Every pull request needs a `## Changelog` section in its description: one or two sentences in French (300 characters at most) on what changes for the owner, or « Aucun changement visible ». The CI fails without it. Pull requests opened by Dependabot are exempt.
 
+After the merge, the `changelog-update.yml` workflow adds that text to [CHANGELOG.md](CHANGELOG.md), under « Ajouté » (`feat`), « Corrigé » (`fix`) or « Modifié » (any other title type). Never edit that file in a pull request.
+
 ## License
 
 [MIT](LICENSE)
