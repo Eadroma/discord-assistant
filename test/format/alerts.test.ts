@@ -42,6 +42,8 @@ function green(fields: Partial<PrAlert> = {}): PrAlert {
   };
 }
 
+const restored = () => red({ kind: 'ci-green' });
+
 const describePage = (alerts: Alert[], page = 1) =>
   formatAlertsPage(alerts, { ...PARIS, page }).embed.description ?? '';
 
@@ -67,22 +69,39 @@ describe('formatAlertsPage', () => {
     });
   });
 
-  it('retour au vert de main : « CI verte », avec le workflow et le lien du run', () => {
+  it('retour au vert de main : « ✅ CI rétablie », avec le workflow et le lien du run', () => {
     expect(describePage([red({ kind: 'ci-green' })])).toBe(
       [
-        '1 CI verte',
+        '1 CI rétablie',
         '',
-        '14:32 · 🟢 **CI verte** · `projet`',
+        '14:32 · ✅ **CI rétablie** · `projet`',
         'Deploy · `a1b2c3d` fix: corrige le build · [Voir le run](https://github.com/octo-user/projet/actions/runs/42)',
       ].join('\n'),
     );
   });
 
-  it('décompte : pluriels, et une seule partie si l’autre est à 0', () => {
+  it('décompte : ordre fixe, pluriels, un type à 0 n’apparaît pas', () => {
     const count = (...alerts: Alert[]) => describePage(alerts).split('\n')[0];
     expect(count(red(), red(), green(), green(), green())).toBe('2 échecs CI · 3 CI vertes');
     expect(count(red())).toBe('1 échec CI');
     expect(count(green(), green())).toBe('2 CI vertes');
+    expect(count(restored(), green(), red(), green())).toBe(
+      '1 échec CI · 2 CI vertes · 1 CI rétablie',
+    );
+    expect(count(restored(), restored(), red())).toBe('1 échec CI · 2 CI rétablies');
+    expect(count(restored(), green())).toBe('1 CI verte · 1 CI rétablie');
+  });
+
+  it('PR verte : « 🟢 CI verte », jamais « rétablie »', () => {
+    const text = describePage([green()]);
+    expect(text).toContain('🟢 **CI verte** · `demo` #83');
+    expect(text).not.toContain('rétablie');
+  });
+
+  it('aucun texte ne dit « prête », « fusionnable » ou « ready »', () => {
+    const { embed } = formatAlertsPage([red(), green(), restored()], PARIS);
+    const texts = [JSON.stringify(embed), formatMainRed('octo-user/projet', 'https://x.test')];
+    expect(texts.join('\n')).not.toMatch(/prête|fusionnable|ready/i);
   });
 
   it('6 alertes : 5 en page 1, 1 en page 2 ; le décompte et l’heure restent ceux du jour', () => {

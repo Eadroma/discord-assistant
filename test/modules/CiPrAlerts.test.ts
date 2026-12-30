@@ -11,7 +11,7 @@ import {
   RUNS_KEY,
   type CiPrAlertsConfig,
 } from '../../src/modules/CiPrAlerts.js';
-import { DailyAlerts } from '../../src/services/DailyAlerts.js';
+import { DailyAlerts, DAY_KEY } from '../../src/services/DailyAlerts.js';
 import { InvalidChannelError } from '../../src/services/ChannelMessenger.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
 import type { OpenPullRequest, PullRequestStatus } from '../../src/services/PullRequestClient.js';
@@ -708,7 +708,10 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     await poll(run(11, 'failure'));
     await poll(run(12, 'success'), run(11, 'failure'));
     expect(notifications(channel)).toHaveLength(1);
-    expect(description(channel)).toContain('1 échec CI · 1 CI verte');
+    expect(description(channel)).toContain('1 échec CI · 1 CI rétablie');
+    expect(description(channel)).toContain(
+      '✅ **CI rétablie** · `projet`\nCI · `1111111` commit 12',
+    );
     await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
     await poll(run(13, 'failure'), run(12, 'success'), run(11, 'failure'));
     const url = `https://discord.com/channels/400000000000000004/${CHANNEL_ID}/900000000000000001`;
@@ -798,6 +801,20 @@ describe('CiPrAlerts : notification du passage de main au rouge (#87)', () => {
     await poll(run(11, 'failure'));
     await poll(run(11, 'failure'));
     expect(notifications(channel)).toHaveLength(1);
+  });
+
+  it('première ligne de commit et nom de workflow très longs : coupés à 120 dans l’état', async () => {
+    const { state, poll } = await started();
+    await poll({
+      ...run(11, 'failure'),
+      name: 'w'.repeat(50_000),
+      head_commit: { message: `${'t'.repeat(50_000)}\n\ncorps` },
+    });
+    const stored = state.values.get(DAY_KEY) ?? '';
+    expect(JSON.parse(stored)).toMatchObject({
+      alerts: [{ title: `${'t'.repeat(119)}…`, workflow: `${'w'.repeat(119)}…` }],
+    });
+    expect(stored.length).toBeLessThan(600);
   });
 
   it('PR à CI verte : modifie l’encadré, sans nouveau message', async () => {

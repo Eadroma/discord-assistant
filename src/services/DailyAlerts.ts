@@ -6,6 +6,7 @@ import {
   formatAlertsPage,
   formatMainRed,
   MAX_ALERTS_PER_DAY,
+  oneLine,
   parseAlert,
   type Alert,
 } from '../format/alerts.js';
@@ -91,11 +92,20 @@ export class DailyAlerts {
     });
   }
 
-  /** Ajoute une alerte au jour en cours, dans l'état seulement : {@link sync} l'affiche. */
+  /**
+   * Ajoute une alerte au jour en cours, dans l'état seulement : {@link sync} l'affiche. Les textes
+   * de tiers sont coupés à la longueur affichée, pour borner `state.json`.
+   */
   public add(alert: NewAlert): Promise<void> {
     return this.exclusive(async () => {
       const day = await this.current();
-      day.alerts.unshift({ ...alert, at: this.now().getTime() });
+      const at = this.now().getTime();
+      const title = oneLine(alert.title);
+      day.alerts.unshift(
+        alert.kind === 'pr-green'
+          ? { ...alert, title, at }
+          : { ...alert, title, workflow: oneLine(alert.workflow), at },
+      );
       day.alerts.splice(MAX_ALERTS_PER_DAY);
       day.dirty = true;
       await this.save();

@@ -133,19 +133,25 @@ export function formatAlertsPage(
   };
 }
 
-/** « 2 échecs CI · 5 CI vertes », sans la partie à 0. */
+/** Libellés de l'encadré, et du décompte au singulier puis au pluriel, dans l'ordre du décompte. */
+const LABELS = {
+  'ci-red': { label: '🔴 **CI en échec**', one: 'échec CI', many: 'échecs CI' },
+  'pr-green': { label: '🟢 **CI verte**', one: 'CI verte', many: 'CI vertes' },
+  'ci-green': { label: '✅ **CI rétablie**', one: 'CI rétablie', many: 'CI rétablies' },
+} as const satisfies Record<Alert['kind'], unknown>;
+
+/** « 2 échecs CI · 2 CI vertes · 2 CI rétablies », sans les types absents. */
 function countLine(alerts: readonly Alert[]): string {
-  const red = alerts.filter((alert) => alert.kind === 'ci-red').length;
-  const green = alerts.length - red;
-  return [
-    ...(red > 0 ? [`${String(red)} ${red > 1 ? 'échecs' : 'échec'} CI`] : []),
-    ...(green > 0 ? [`${String(green)} CI ${green > 1 ? 'vertes' : 'verte'}`] : []),
-  ].join(' · ');
+  return Object.entries(LABELS)
+    .flatMap(([kind, { one, many }]) => {
+      const count = alerts.filter((alert) => alert.kind === kind).length;
+      return count === 0 ? [] : [`${String(count)} ${count > 1 ? many : one}`];
+    })
+    .join(' · ');
 }
 
 function formatAlert(alert: Alert, tz: string, max: number): string {
-  const label = alert.kind === 'ci-red' ? '🔴 **CI en échec**' : '🟢 **CI verte**';
-  const head = `${clock(alert.at, tz)} · ${label} · ${repoName(alert.repo)}`;
+  const head = `${clock(alert.at, tz)} · ${LABELS[alert.kind].label} · ${repoName(alert.repo)}`;
   const title = safeLine(alert.title, max);
   const base = `https://github.com/${alert.repo}`;
   if (alert.kind === 'pr-green') {
@@ -198,7 +204,7 @@ export function safeLine(text: string, max: number = MAX_LINE): string {
  * graphèmes. Un graphème peut être très long (accents empilés) : le tout est aussi borné à
  * 2 × `max` unités UTF-16.
  */
-function oneLine(text: string, max: number = MAX_LINE): string {
+export function oneLine(text: string, max: number = MAX_LINE): string {
   const line = text
     .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[\p{Cc}\s]+/gu, ' ')

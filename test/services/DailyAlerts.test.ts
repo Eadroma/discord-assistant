@@ -234,6 +234,12 @@ describe('DailyAlerts : état', () => {
     expect(channel.posted[0]?.message.embed?.data.footer?.text).toContain('Page 1/40');
   });
 
+  it('titre de PR très long : coupé à 120 avant d’être stocké', async () => {
+    const { daily, stored } = setup();
+    await daily.add(pr(1, 'x'.repeat(50_000)));
+    expect(stored().alerts).toMatchObject([{ title: `${'x'.repeat(119)}…` }]);
+  });
+
   it('ne stocke que les champs prévus', async () => {
     const { daily, stored } = setup();
     await daily.add(pr(1));
