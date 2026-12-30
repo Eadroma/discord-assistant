@@ -8,6 +8,7 @@ import {
   formatMainRed,
   MAX_ALERTS_PER_DAY,
   MAX_LINE,
+  MAX_NOTIFIED_WORKFLOW,
   parseAlert,
   parseAlertsCustomId,
   safeLine,
@@ -189,6 +190,16 @@ describe('formatMainRed', () => {
     expect(formatMainRed('octo-user/projet', workflow)).toBe(
       '🔴 **CI en échec sur `main`** · `projet`',
     );
+  });
+
+  it('nom de workflow long : coupé à 40 dans la notification, complet dans l’encadré', () => {
+    const exact = 'w'.repeat(MAX_NOTIFIED_WORKFLOW);
+    expect(MAX_NOTIFIED_WORKFLOW).toBe(40);
+    expect(formatMainRed('octo-user/projet', exact)).toContain(` · ${exact}`);
+    expect(formatMainRed('octo-user/projet', `${exact}w`, 'https://x.test')).toBe(
+      `🔴 **CI en échec sur \`main\`** · \`projet\` · ${'w'.repeat(39)}… · [Voir les alertes du jour](https://x.test)`,
+    );
+    expect(describePage([red({ workflow: `${exact}w` })])).toContain(`${exact}w`);
   });
 
   it('nom de workflow échappé, sur une ligne, sans lien ni mention, coupé', () => {

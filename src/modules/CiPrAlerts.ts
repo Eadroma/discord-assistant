@@ -550,9 +550,8 @@ function trimRed({ red, notify }: MainState): void {
 
 /**
  * État de `main` d'un dépôt relu de `state.json`, ou `undefined` s'il n'a pas la forme attendue.
- * Avant #94, `notify` était un booléen pour tout le dépôt : `true` veut dire qu'aucun des workflows
- * rouges n'a été notifié, donc chacun reste à notifier, sans nom ; `false`, qu'il n'y a rien à
- * envoyer. Un nom qui n'est pas un texte devient vide : la notification part quand même.
+ * Avant #94, `notify` était un booléen pour tout le dépôt : `true` donne une seule notification, sans
+ * nom, portée par le workflow au run le plus récent ; `false`, aucune. Un nom qui n'est pas un texte devient vide : la notification part quand même.
  */
 function parseMain(value: unknown): MainState | undefined {
   if (!isRecord(value) || !isRecord(value.red)) return undefined;
@@ -562,9 +561,13 @@ function parseMain(value: unknown): MainState | undefined {
   }
   trimRed(main);
   const { notify } = value;
+  if (notify === true) {
+    const [latest] = [...main.red].sort((a, b) => b[1] - a[1]);
+    if (latest !== undefined) main.notify.set(latest[0], '');
+  }
+  if (!isRecord(notify)) return main;
   for (const workflow of main.red.keys()) {
-    if (notify === true) main.notify.set(workflow, '');
-    if (!isRecord(notify) || !Object.hasOwn(notify, workflow)) continue;
+    if (!Object.hasOwn(notify, workflow)) continue;
     const name = notify[workflow];
     main.notify.set(workflow, typeof name === 'string' ? oneLine(name) : '');
   }

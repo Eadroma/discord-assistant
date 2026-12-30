@@ -932,10 +932,17 @@ describe('CiPrAlerts : rouge suivi par workflow (#94)', () => {
     expect(named(channel)).toEqual(['W1', 'W2']);
   });
 
-  it('A et B au rouge dans le même passage : 1 notification chacun', async () => {
+  it('un seul commit fait échouer 2 workflows dans le même passage : 2 notifications, une par workflow', async () => {
     const { channel, poll } = withMain();
-    await poll(wf(2, 12, 'failure'), wf(1, 11, 'failure'));
+    const commit = { head_sha: SHA_2, head_commit: { message: 'fix: un seul commit' } };
+    const runs = [
+      { ...wf(2, 12, 'failure'), ...commit },
+      { ...wf(1, 11, 'failure'), ...commit },
+    ];
+    await poll(...runs);
+    await poll(...runs);
     expect(named(channel)).toEqual(['W1', 'W2']);
+    expect(total(channel)).toBe(2);
   });
 
   it('retour au vert de A : B reste rouge, sans « CI rétablie », et ne notifie pas de nouveau', async () => {
@@ -1008,6 +1015,17 @@ describe('CiPrAlerts : rouge suivi par workflow (#94)', () => {
     expect(stored()).toEqual({ red: { '5': 9 }, notify: {} });
   });
 
+  it('ancien état encore à notifier, 2 workflows toujours rouges : 1 seule notification', async () => {
+    const { channel, poll, stored } = withMain({ red: { '5': 9, '6': 10 }, notify: true }, [
+      '10',
+      '9',
+    ]);
+    await poll(wf(6, 10, 'failure'), wf(5, 9, 'failure'));
+    await poll(wf(6, 10, 'failure'), wf(5, 9, 'failure'));
+    expect(notifications(channel)).toEqual(['🔴 **CI en échec sur `main`** · `projet`']);
+    expect(stored()).toEqual({ red: { '5': 9, '6': 10 }, notify: {} });
+  });
+
   it('ancien état encore à notifier, 2 workflows rouges dont un repasse au vert : 1 notification', async () => {
     const { channel, poll } = withMain({ red: { '5': 9, '6': 10 }, notify: true }, ['10', '9']);
     await poll(wf(5, 11, 'success'), wf(6, 10, 'failure'), wf(5, 9, 'failure'));
@@ -1051,6 +1069,17 @@ describe('CiPrAlerts : rouge suivi par workflow (#94)', () => {
     const { red } = stored() as { red: Record<string, number> };
     expect(Object.keys(red)).toHaveLength(MAX_RED_WORKFLOWS);
     expect(Object.keys(red).slice(-2)).toEqual([String(MAX_RED_WORKFLOWS - 1), '900']);
+  });
+
+  it(`60 workflows rouges stockés, GitHub en erreur : ${String(MAX_RED_WORKFLOWS)} notifications au plus`, async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => i + 1);
+    const { alerts, github, channel } = withMain({
+      red: Object.fromEntries(ids.map((id) => [id, 1000 + id])),
+      notify: Object.fromEntries(ids.map((id) => [id, `W${String(id)}`])),
+    });
+    github.error = new GitHubError('invalid-response');
+    await alerts.tick();
+    expect(notifications(channel)).toHaveLength(MAX_RED_WORKFLOWS);
   });
 
   it('état d’un dépôt qui n’est plus surveillé : oublié', async () => {
