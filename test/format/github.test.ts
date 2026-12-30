@@ -104,8 +104,8 @@ describe('formatGitHubRecapEmbed', () => {
           {
             name: 'octo/alpha',
             value: [
-              '- PR fusionnée : [\\#12 Ajoute le cache](<https://github.com/octo/alpha/pull/12>)',
-              '- Issue ouverte : [\\#3 Bug](<https://github.com/octo/alpha/issues/3>)',
+              '- PR fusionnée : [\\#12 Ajoute le cache](https://github.com/octo/alpha/pull/12)',
+              '- Issue ouverte : [\\#3 Bug](https://github.com/octo/alpha/issues/3)',
               '- Nouveau dépôt',
             ].join('\n'),
           },
@@ -142,7 +142,7 @@ describe('formatGitHubRecapEmbed', () => {
     expect(value(message, 'octo/a')).toBe(
       [
         '- 1 push sans détail (main)',
-        '- PR ouverte : [\\#7](<https://github.com/octo/a/pull/7>)',
+        '- PR ouverte : [\\#7](https://github.com/octo/a/pull/7)',
       ].join('\n'),
     );
   });
@@ -204,8 +204,8 @@ describe('formatGitHubRecapEmbed : activité des autres', () => {
     ]);
     expect(value(message, 'À regarder')).toBe(
       [
-        '- Issue de visiteuse sur octo/demo : [\\#3 Un titre](<https://github.com/octo/demo/issues/3>)',
-        '- PR de contrib sur octo/demo : [\\#4 Un titre](<https://github.com/octo/demo/pull/4>)',
+        '- Issue de visiteuse sur octo/demo : [\\#3 Un titre](https://github.com/octo/demo/issues/3)',
+        '- PR de contrib sur octo/demo : [\\#4 Un titre](https://github.com/octo/demo/pull/4)',
       ].join('\n'),
     );
     // Sans les comptes : des chiffres par dépôt.
@@ -229,9 +229,9 @@ describe('formatGitHubRecapEmbed : activité des autres', () => {
       'À regarder',
     );
     expect(text).toContain(
-      '[\\#9 voir https:\u200b//evil.example/x](<https://github.com/octo/demo/issues/9>)',
+      '[\\#9 voir https:\u200b//evil.example/x](https://github.com/octo/demo/issues/9)',
     );
-    expect(text?.slice(0, text.indexOf('](<'))).not.toContain('://');
+    expect(text?.slice(0, text.indexOf('](https'))).not.toContain('://');
   });
 
   it('échappe titre, login et dépôt (`*`, `@everyone`, `[x](…)`)', () => {
@@ -277,7 +277,8 @@ describe('formatGitHubRecapEmbed : limites Discord', () => {
     expect(text.length).toBeLessThanOrEqual(EMBED_LIMITS.fieldValue);
     const lines = text.split('\n');
     expect(lines.at(-1)).toMatch(/^… et \d+ autres$/);
-    for (const line of lines.slice(0, -1)) expect(line).toMatch(/\]\(<https:\/\/[^>]+>\)$/);
+    for (const line of lines.slice(0, -1))
+      expect(line).toMatch(/\]\(https:\/\/github\.com\/[^)]+\)$/);
   });
 
   it('longs titres sur 24 dépôts : 6000 caractères au plus au total', () => {
@@ -300,5 +301,48 @@ describe('formatGitHubRecapEmbed : limites Discord', () => {
   it('le résumé reste court', () => {
     const events = Array.from({ length: 30 }, (_, i) => issueEvent(`octo/d${String(i)}`, i));
     expect(recap(events).content.length).toBeLessThan(2000);
+  });
+});
+
+describe('formatGitHubRecapEmbed : liens et messages de commit', () => {
+  it('une URL hors de github.com, ou qui fermerait le lien, donne le texte sans lien', () => {
+    const message = recap([], {
+      ...NONE,
+      issues: [
+        othersIssue({ number: 1, url: 'https://evil.example/x' }),
+        othersIssue({ number: 2, url: 'https://github.com/octo/demo/issues/2) [x](https://evil' }),
+      ],
+    });
+    expect(value(message, 'À regarder')).toBe(
+      [
+        '- Issue de visiteuse sur octo/demo : \\#1 Un titre',
+        '- Issue de visiteuse sur octo/demo : \\#2 Un titre',
+      ].join('\n'),
+    );
+  });
+
+  it('coupe un message de commit à 72 caractères, un titre de PR à 120', () => {
+    const long = 'm'.repeat(200);
+    const message = recap([
+      {
+        kind: 'push',
+        repo: 'octo/a',
+        createdAt: at,
+        branch: 'main',
+        commits: { count: 1, messages: [long] },
+      },
+      {
+        kind: 'pull_request',
+        repo: 'octo/a',
+        createdAt: at,
+        action: 'opened',
+        number: 1,
+        title: long,
+        url: 'https://github.com/octo/a/pull/1',
+      },
+    ]);
+    const [, commit, pr] = (value(message, 'octo/a') ?? '').split('\n');
+    expect(commit).toBe(`  - ${'m'.repeat(71)}…`);
+    expect(pr).toBe(`- PR ouverte : [\\#1 ${'m'.repeat(116)}…](https://github.com/octo/a/pull/1)`);
   });
 });

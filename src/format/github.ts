@@ -13,7 +13,10 @@ import { escapeMarkdown } from './markdown.js';
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
 const TITLE = 'Récap GitHub des dernières 24 h';
 const MESSAGES_SHOWN = 3;
+/** Titres de PR et d'issues (ils portent le lien). */
 const MAX_TEXT = 120;
+/** Messages de commit : courts pour rester sur une ligne ou deux à 360 px. */
+const MAX_COMMIT_TEXT = 72;
 /** Couleur de l'embed : le bleu de Discord, celui du bot. */
 export const RECAP_COLOR = 0x5865f2;
 /** Limites Discord d'un embed (longueurs en unités UTF-16, comme Discord les compte). */
@@ -206,7 +209,10 @@ function pushLines(pushes: readonly PushEvent[]): string[] {
   }
 
   const messages = detailed.flatMap((p) => p.commits?.messages ?? []).slice(0, MESSAGES_SHOWN);
-  return [`- ${parts.join(', ')}`, ...messages.map((m) => `  - ${escapeMarkdown(truncate(m))}`)];
+  return [
+    `- ${parts.join(', ')}`,
+    ...messages.map((m) => `  - ${escapeMarkdown(truncate(m, MAX_COMMIT_TEXT))}`),
+  ];
 }
 
 const PR_ACTION = { opened: 'PR ouverte', closed: 'PR fermée', merged: 'PR fusionnée' } as const;
@@ -232,11 +238,18 @@ function deletedBranchLines(events: readonly BranchDeletedEvent[]): string[] {
   return branches.map((branch) => `- Branche supprimée : ${escapeMarkdown(branch)}`);
 }
 
-/** Lien masqué ; les chevrons empêchent l'aperçu (embed) de Discord. */
+/** URL de lien acceptée : github.com, sans espace, parenthèse ni chevron qui fermerait le lien. */
+const SAFE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.\-/]+$/;
+
+/**
+ * Lien masqué, sans chevrons : dans un champ d'embed, il n'y a pas d'aperçu à empêcher. Une URL
+ * hors de {@link SAFE_URL} donne le texte seul, sans lien.
+ */
 function link(number: number, title: string | undefined, url: string): string {
   const text = title === undefined ? `#${String(number)}` : `#${String(number)} ${title}`;
   // `://` coupé par une espace sans chasse : un titre ne crée pas de lien dans le texte du lien.
-  return `[${escapeMarkdown(truncate(text)).replace(/:\/\//g, ':\u200b//')}](<${url}>)`;
+  const label = escapeMarkdown(truncate(text)).replace(/:\/\//g, ':\u200b//');
+  return SAFE_URL.test(url) ? `[${label}](${url})` : label;
 }
 
 function plural(count: number, one: string, other: string): string {
@@ -245,8 +258,8 @@ function plural(count: number, one: string, other: string): string {
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-/** Coupe à `MAX_TEXT` graphèmes : un emoji n'est jamais coupé en deux. */
-function truncate(text: string): string {
+/** Coupe à `max` graphèmes : un emoji n'est jamais coupé en deux. */
+function truncate(text: string, max = MAX_TEXT): string {
   const parts = Array.from(graphemes.segment(text), (s) => s.segment);
-  return parts.length > MAX_TEXT ? `${parts.slice(0, MAX_TEXT - 1).join('')}…` : text;
+  return parts.length > max ? `${parts.slice(0, max - 1).join('')}…` : text;
 }
