@@ -38,6 +38,7 @@ describe('loadConfig', () => {
       uptime: undefined,
       alerts: undefined,
       incidents: { cron: '*/15 * * * *' },
+      briefingCron: '0 9 * * *',
       weekly: { cron: '0 20 * * 0' },
       incomplete: [],
     });
@@ -154,6 +155,7 @@ describe('loadConfig', () => {
     ['HEALTH_CRON', GITHUB],
     ['SITES_CRON', SITES],
     ['INCIDENTS_CRON', {}],
+    ['BRIEFING_CRON', {}],
     ['WEEKLY_CRON', {}],
     ['AGENTS_REPORT_CRON', GITHUB],
     ['ALERTS_POLL_CRON', { ...GITHUB, ...ALERTS }],

@@ -7,7 +7,7 @@
 ## 1. Le projet en 5 lignes
 - **Problème résolu :** le propriétaire ne voit pas à temps les messages du formulaire de contact de son portfolio (arrivés par webhook dans un salon Discord), et veut un point quotidien sur son activité GitHub et sa journée.
 - **Pour qui :** une seule personne, le propriétaire du bot. N'importe qui peut l'installer pour soi avec sa propre configuration.
-- **Ce que fait le produit :** un bot Discord qui envoie en message privé (1) chaque nouveau message d'un salon surveillé, (2) un récap quotidien de l'activité GitHub d'un compte, (3) chaque matin, les événements du jour d'un Google Agenda, (4) les nouvelles alertes Dependabot, les pannes des sites et les incidents GitHub, Discord et Vercel, (5) un bilan de la semaine et un bilan des PR des agents. Il écrit aussi les alertes CI et PR dans un salon privé, et répond à `/pr`, réservée au propriétaire, en éphémère.
+- **Ce que fait le produit :** un bot Discord qui envoie en message privé (1) chaque nouveau message d'un salon surveillé, (2) un récap quotidien de l'activité GitHub d'un compte, (3) chaque matin, les événements du jour d'un Google Agenda, (4) les nouvelles alertes Dependabot, les pannes des sites et les incidents GitHub, Discord et Vercel, (5) un bilan de la semaine et un bilan des PR des agents. Il écrit aussi les alertes CI et PR dans un salon privé, et envoie un briefing à 9 h et répond à `/pr` et `/today`, réservées au propriétaire, en éphémère.
 - **Hors périmètre :** commandes pour d'autres que le propriétaire, base de données, interface web, écriture sur GitHub ou dans l'agenda, plusieurs utilisateurs.
 - **État :** nouveau (lancé le 2026-12-24).
 
@@ -25,6 +25,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 |---|---|---|
 | ContactNotifier | historique du salon, StateStore, DailyCounters | DM |
 | GitHubRecap | GitHubClient, RepoActivityClient, DailyCounters | DM |
+| DailyBriefing (`/today`) | CalendarClient, PullRequestClient, DailyCounters selon configuration | DM à 9 h (`BRIEFING_CRON`) et réponse éphémère avec `DISCORD_GUILD_ID` |
 | CalendarRecap | CalendarClient | DM |
 | DependabotAlerts | DependabotClient, StateStore | DM |
 | SiteMonitor | StatusClient, SiteProber, StateStore, DailyCounters | DM |
@@ -35,7 +36,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | WeeklyReport | DailyCounters | DM |
 | BotHealth | GitHubTokenClient, StateStore | DM |
 
-Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonFileStateStore` et un seul `DailyCounters` sont créés dans `main.ts` et partagés ; un seul `PullRequestClient` sert à `/pr`, aux alertes et au bilan des agents.
+Tous les modules qui écrivent un DM reçoivent `OwnerMessenger`. Un seul `JsonFileStateStore` et un seul `DailyCounters` sont créés dans `main.ts` et partagés ; un seul `PullRequestClient` sert au briefing, à `/pr`, aux alertes et au bilan des agents.
 1. `src/index.ts` (point d'entrée, compilé en `dist/index.js`) crée le logger et appelle `main()`. `src/main.ts` (racine de composition) charge `Config`, construit les services, puis enregistre chaque module actif : `bot.register(new GitHubRecap({...}))`. C'est le seul fichier qui fait des `new` de services (hors `ConsoleLogger` dans `index.ts`, pour journaliser un échec de démarrage).
 2. `Bot.start()` : pour chaque module, appelle d'abord `start()` ; s'il échoue, le module est désactivé (journalisé « module <nom> désactivé », ni tâches, ni événements, pas de `stop()`) et les autres démarrent normalement ; s'il réussit, planifie ses `tasks` via `Scheduler` (nom `module:tâche`) et l'ajoute à la répartition. Ensuite, abonne une seule fois chaque événement Discord écouté par au moins un module actif (`ready` d'un module = événement discord.js `clientReady`), puis `client.login(token)`. `Bot.stop()` arrête les tâches, appelle `stop()` sur les modules actifs dans l'ordre inverse, puis `client.destroy()` (SIGTERM/SIGINT, code de sortie 0). Le Bot reçoit `{ client, scheduler, logger, token, ownerUserId, guildId? }` ; `client` est l'interface `BotClient` que `Client` satisfait. Si un module a des commandes, `Bot.start()` exige `guildId` et `ownerUserId` (sinon `ConfigError`), puis enregistre toutes les commandes sur ce serveur en un appel. `main.ts` n'enregistre `PendingPrs` que si `DISCORD_GUILD_ID` est posé et la section github présente.
 3. Un module ne connaît que des **interfaces** de services (`src/services/*.ts`) reçues par son constructeur. Il ne crée ni client Discord, ni `fetch`, ni cron lui-même : les tests lui passent des doubles.
@@ -101,6 +102,7 @@ src/
   modules/
     ContactNotifier.ts       # class ContactNotifier implements Module
     GitHubRecap.ts           # class GitHubRecap implements Module
+    DailyBriefing.ts         # briefing du matin et /today
     CalendarRecap.ts         # class CalendarRecap implements Module
     BotHealth.ts             # class BotHealth implements Module : au ready, un DM des modules désactivés (config incomplète, start() en échec, salon d'alertes public ou illisible) et de l'état gardé en mémoire
     DependabotAlerts.ts, SiteMonitor.ts, ServiceIncidents.ts, WeeklyReport.ts

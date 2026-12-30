@@ -92,6 +92,7 @@ export interface Config {
   /** Incidents GitHub, Discord et Vercel : toujours actif (pages de statut publiques). */
   readonly incidents: IncidentsConfig;
   /** Bilan de la semaine (`WEEKLY_CRON`) : enregistré si github, contact ou sites est configuré. */
+  readonly briefingCron: string;
   readonly weekly: WeeklyConfig;
   /** Sections incomplètes (pas les sections vides, volontairement non configurées). */
   readonly incomplete: readonly IncompleteSection[];
@@ -106,6 +107,7 @@ export const DEFAULTS = {
   HEALTH_CRON: '0 9 * * *',
   DEPENDABOT_CRON: '0 9 * * *',
   INCIDENTS_CRON: '*/15 * * * *',
+  BRIEFING_CRON: '0 9 * * *',
   WEEKLY_CRON: '0 20 * * 0',
   ALERTS_POLL_CRON: '* * * * *',
   AGENTS_REPORT_CRON: '0 9 * * 1',
@@ -308,6 +310,7 @@ export function loadConfig(env: Env, logger: Logger): Config {
     uptime,
     alerts,
     incidents,
+    briefingCron: cronExpression('BRIEFING_CRON'),
     weekly,
     incomplete,
   };

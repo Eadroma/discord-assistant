@@ -14,6 +14,7 @@ import { PendingPrs } from './modules/PendingPrs.js';
 import { ServiceIncidents } from './modules/ServiceIncidents.js';
 import { SiteMonitor } from './modules/SiteMonitor.js';
 import { WeeklyReport } from './modules/WeeklyReport.js';
+import { DailyBriefing } from './modules/DailyBriefing.js';
 import { GoogleCalendarClient } from './services/CalendarClient.js';
 import { DiscordChannelMessenger } from './services/ChannelMessenger.js';
 import { DailyCounters } from './services/DailyCounters.js';
@@ -107,10 +108,11 @@ export function calendarModule(
   config: Pick<Config, 'calendar' | 'timezone'>,
   messenger: OwnerMessenger,
   logger: Logger,
+  calendar = config.calendar && GoogleCalendarClient.fromServiceAccount(config.calendar),
 ): CalendarRecap | undefined {
-  if (!config.calendar) return undefined;
+  if (!config.calendar || !calendar) return undefined;
   return new CalendarRecap({
-    calendar: GoogleCalendarClient.fromServiceAccount(config.calendar),
+    calendar,
     messenger,
     config: { cron: config.calendar.cron, timezone: config.timezone },
     logger: logger.child('calendar'),
@@ -334,16 +336,31 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   const counters = new DailyCounters(state);
   const pullRequests = pullRequestClient(config, logger);
   const alerts = alertsModule(config, pullRequests, client, logger, state);
+  const calendar = config.calendar && GoogleCalendarClient.fromServiceAccount(config.calendar);
   const optional: (Module | undefined)[] = [
     contactModule(config, messenger, logger, client, state, counters),
     githubModule(config, messenger, logger, counters),
-    calendarModule(config, messenger, logger),
+    calendarModule(config, messenger, logger, calendar),
     sitesModule(config, messenger, logger, state, counters),
     dependabotModule(config, messenger, logger, state),
     alerts,
     pendingPrsModule(config, pullRequests, logger),
     agentsModule(config, pullRequests, messenger, logger),
     weeklyModule(config, messenger, logger, counters),
+    calendar || pullRequests || config.contact || config.sites
+      ? new DailyBriefing({
+          calendar,
+          github: pullRequests,
+          messenger,
+          counters,
+          sites: Boolean(config.sites),
+          contacts: Boolean(config.contact),
+          commandsEnabled: Boolean(config.guildId),
+          timezone: config.timezone,
+          cron: config.briefingCron,
+          logger: logger.child('daily-briefing'),
+        })
+      : undefined,
   ];
   return [
     ...optional.filter((module): module is Module => module !== undefined),
