@@ -1,23 +1,28 @@
 import { Client, GatewayIntentBits } from 'discord.js';
 import { loadConfig, type Config, type Env } from './config.js';
-import { Bot, type DisabledModule } from './core/Bot.js';
+import { Bot, type BotDeps, type DisabledModule } from './core/Bot.js';
 import { ConsoleLogger, describeError, type Logger } from './core/Logger.js';
 import type { Module } from './core/Module.js';
+import { AgentsWeeklyReport } from './modules/AgentsWeeklyReport.js';
 import { BotHealth } from './modules/BotHealth.js';
 import { CalendarRecap } from './modules/CalendarRecap.js';
+import { CiPrAlerts } from './modules/CiPrAlerts.js';
 import { ContactNotifier, type ContactHistory } from './modules/ContactNotifier.js';
 import { DependabotAlerts } from './modules/DependabotAlerts.js';
 import { GitHubRecap } from './modules/GitHubRecap.js';
+import { PendingPrs } from './modules/PendingPrs.js';
 import { ServiceIncidents } from './modules/ServiceIncidents.js';
 import { SiteMonitor } from './modules/SiteMonitor.js';
 import { WeeklyReport } from './modules/WeeklyReport.js';
 import { GoogleCalendarClient } from './services/CalendarClient.js';
+import { DiscordChannelMessenger } from './services/ChannelMessenger.js';
 import { DailyCounters } from './services/DailyCounters.js';
 import { DependabotRestClient } from './services/DependabotClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
 import { GitHubHttp } from './services/GitHubHttp.js';
 import { GitHubTokenClient } from './services/GitHubTokenClient.js';
 import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
+import { GitHubPullRequestClient, type PullRequestClient } from './services/PullRequestClient.js';
 import { RepoActivityRestClient } from './services/RepoActivityClient.js';
 import { CronScheduler } from './services/Scheduler.js';
 import { JsonFileStateStore, type StateStore } from './services/StateStore.js';
@@ -25,9 +30,10 @@ import { HttpSiteProber, HttpStatusClient } from './services/StatusClient.js';
 import { HttpStatusPageClient } from './services/StatusPageClient.js';
 
 /**
- * Intents Discord du client : le strict nécessaire pour les modules actifs. Guilds toujours ;
- * GuildMessages et MessageContent (privilégié, donne le texte de tous les salons visibles)
- * seulement si le module contact est configuré.
+ * Intents Discord du client : le strict nécessaire pour les modules actifs. Guilds toujours (cache
+ * des salons, utilisé par ChannelMessenger et le salon de contact) ; GuildMessages et
+ * MessageContent (privilégié, donne le texte de tous les salons visibles) seulement si le module
+ * contact est configuré.
  */
 export function intentsFor(config: Pick<Config, 'contact'>): GatewayIntentBits[] {
   const intents = [GatewayIntentBits.Guilds];
@@ -37,8 +43,11 @@ export function intentsFor(config: Pick<Config, 'contact'>): GatewayIntentBits[]
   return intents;
 }
 
-/** Ce que l'historique du salon de contact utilise du client discord.js (que `Client` satisfait). */
-export type ChannelsClient = Pick<Client, 'channels'>;
+/**
+ * Ce que l'historique du salon de contact et le ChannelMessenger des alertes utilisent du client
+ * discord.js (que `Client` satisfait).
+ */
+export type ChannelsClient = Pick<Client, 'channels' | 'user'>;
 
 /** Module contact si sa section de config existe, sinon `undefined` (module non enregistré). */
 export function contactModule(
@@ -140,6 +149,78 @@ export function dependabotModule(
   });
 }
 
+/** Client des PR (lecture seule), partagé par `/pr`, les alertes et le bilan des agents. */
+export function pullRequestClient(
+  config: Pick<Config, 'github'>,
+  logger: Logger,
+): PullRequestClient | undefined {
+  if (!config.github) return undefined;
+  return new GitHubPullRequestClient({
+    username: config.github.username,
+    token: config.github.token,
+    logger: logger.child('pull-requests'),
+  });
+}
+
+/**
+ * `/pr` (PR ouvertes) si github est configuré et `DISCORD_GUILD_ID` posé : la commande est
+ * enregistrée sur ce serveur et réservée à `OWNER_USER_ID` (contrôlé par le Bot).
+ */
+export function pendingPrsModule(
+  config: Pick<Config, 'guildId'>,
+  pullRequests: PullRequestClient | undefined,
+  logger: Logger,
+): PendingPrs | undefined {
+  if (pullRequests === undefined) return undefined;
+  if (config.guildId === undefined) {
+    logger.info('module désactivé (non configuré)', {
+      module: 'pending-prs',
+      missing: 'DISCORD_GUILD_ID',
+    });
+    return undefined;
+  }
+  return new PendingPrs({ github: pullRequests, logger: logger.child('pending-prs') });
+}
+
+/** Alertes CI et PR dans le salon `ALERTS_CHANNEL_ID`, si la section alerts existe (avec github). */
+export function alertsModule(
+  config: Pick<Config, 'alerts' | 'github'>,
+  pullRequests: PullRequestClient | undefined,
+  client: ChannelsClient,
+  logger: Logger,
+  state: StateStore,
+): CiPrAlerts | undefined {
+  if (!config.alerts || !config.github || pullRequests === undefined) return undefined;
+  return new CiPrAlerts({
+    pullRequests,
+    github: new GitHubHttp({ token: config.github.token }),
+    channel: new DiscordChannelMessenger({ client }),
+    state,
+    config: config.alerts,
+    logger: logger.child('ci-pr-alerts'),
+  });
+}
+
+/** Bilan hebdomadaire des PR des agents si github est configuré. */
+export function agentsModule(
+  config: Pick<Config, 'github' | 'timezone'>,
+  pullRequests: PullRequestClient | undefined,
+  messenger: OwnerMessenger,
+  logger: Logger,
+): AgentsWeeklyReport | undefined {
+  if (!config.github || pullRequests === undefined) return undefined;
+  return new AgentsWeeklyReport({
+    pullRequests,
+    messenger,
+    config: {
+      cron: config.github.agentsCron,
+      marker: config.github.agentMarker,
+      timezone: config.timezone,
+    },
+    logger: logger.child('agents-report'),
+  });
+}
+
 /**
  * Bilan de la semaine si github, contact ou sites est configuré (sinon rien à compter). Reçoit la même
  * instance de `DailyCounters` que les modules qui comptent.
@@ -201,6 +282,23 @@ export function healthModule(
   });
 }
 
+/**
+ * Tout ce que reçoit le `Bot` : client, planificateur, journal, jeton, et qui peut lancer les
+ * commandes slash (`OWNER_USER_ID`) sur quel serveur (`DISCORD_GUILD_ID`). Sans `guildId`, le Bot
+ * refuserait de démarrer un module à commande : `main.ts` n'en enregistre donc aucun.
+ */
+export function buildBotDeps(
+  config: Pick<Config, 'discordToken' | 'ownerUserId' | 'guildId'>,
+  runtime: Pick<BotDeps, 'client' | 'scheduler' | 'logger'>,
+): BotDeps {
+  const deps: BotDeps = {
+    ...runtime,
+    token: config.discordToken,
+    ownerUserId: config.ownerUserId,
+  };
+  return config.guildId === undefined ? deps : { ...deps, guildId: config.guildId };
+}
+
 export interface ModuleDeps {
   readonly messenger: OwnerMessenger;
   readonly logger: Logger;
@@ -218,12 +316,16 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   const { messenger, logger, client, state, disabledModules } = deps;
   // Une seule instance, sur le StateStore partagé : ses increment passent l'un après l'autre.
   const counters = new DailyCounters(state);
+  const pullRequests = pullRequestClient(config, logger);
   const optional: (Module | undefined)[] = [
     contactModule(config, messenger, logger, client, state, counters),
     githubModule(config, messenger, logger, counters),
     calendarModule(config, messenger, logger),
     sitesModule(config, messenger, logger, state, counters),
     dependabotModule(config, messenger, logger, state),
+    alertsModule(config, pullRequests, client, logger, state),
+    pendingPrsModule(config, pullRequests, logger),
+    agentsModule(config, pullRequests, messenger, logger),
     weeklyModule(config, messenger, logger, counters),
   ];
   return [
@@ -266,12 +368,7 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
     timezone: config.timezone,
     logger: logger.child('scheduler'),
   });
-  const bot = new Bot({
-    client,
-    scheduler,
-    logger: logger.child('bot'),
-    token: config.discordToken,
-  });
+  const bot = new Bot(buildBotDeps(config, { client, scheduler, logger: logger.child('bot') }));
 
   // Un seul StateStore : ses écritures passent l'une après l'autre, quel que soit le module.
   const state = new JsonFileStateStore({ dir: config.stateDir, logger: logger.child('state') });

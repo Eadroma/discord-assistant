@@ -2,21 +2,33 @@ import { GatewayIntentBits, type Message } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig, type Config, type Env } from '../src/config.js';
 import {
+  agentsModule,
+  alertsModule,
+  buildBotDeps,
   buildModules,
   calendarModule,
   channelHistory,
   contactModule,
   githubModule,
   intentsFor,
+  pendingPrsModule,
+  pullRequestClient,
   type ChannelsClient,
 } from '../src/main.js';
+import { AgentsWeeklyReport } from '../src/modules/AgentsWeeklyReport.js';
 import { BotHealth } from '../src/modules/BotHealth.js';
 import { CalendarRecap } from '../src/modules/CalendarRecap.js';
+import { CiPrAlerts } from '../src/modules/CiPrAlerts.js';
 import { ContactNotifier } from '../src/modules/ContactNotifier.js';
 import { GitHubRecap } from '../src/modules/GitHubRecap.js';
+import { PendingPrs } from '../src/modules/PendingPrs.js';
+import { DiscordChannelMessenger } from '../src/services/ChannelMessenger.js';
 import { DailyCounters } from '../src/services/DailyCounters.js';
 import { RepoActivityRestClient } from '../src/services/RepoActivityClient.js';
+import { Bot } from '../src/core/Bot.js';
+import { FakeClient } from './doubles/FakeClient.js';
 import { FakeLogger } from './doubles/FakeLogger.js';
+import { FakeScheduler } from './doubles/FakeScheduler.js';
 import { FakeMessenger } from './doubles/FakeMessenger.js';
 import { InMemoryStateStore } from './doubles/InMemoryStateStore.js';
 
@@ -82,6 +94,8 @@ describe('githubModule', () => {
       cron: '0 21 * * *',
       dependabotCron: '0 9 * * *',
       healthCron: '0 9 * * *',
+      agentsCron: '0 9 * * 1',
+      agentMarker: 'Generated with [Claude Code]',
     };
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const module = githubModule({ github, timezone: 'UTC' }, new FakeMessenger(), new FakeLogger());
@@ -182,6 +196,8 @@ const SECTIONS = {
     GOOGLE_APPLICATION_CREDENTIALS: '/chemin/factice/cle.json',
   },
   sites: { STATUS_URL: 'https://status.example.invalid/api/status' },
+  alerts: { ALERTS_CHANNEL_ID: '600000000000000006', ALERTS_REPOS: 'octo-user/demo-a' },
+  guild: { DISCORD_GUILD_ID: '400000000000000004' },
 } as const;
 type SectionName = keyof typeof SECTIONS;
 
@@ -204,9 +220,10 @@ function modulesFor(config: Config) {
   });
 }
 
-/** Toutes les combinaisons des quatre sections facultatives (16). */
-const COMBINATIONS: SectionName[][] = Array.from({ length: 16 }, (_, mask) =>
-  (['contact', 'github', 'calendar', 'sites'] as const).filter((_, bit) => (mask >> bit) & 1),
+/** Toutes les combinaisons des six sections facultatives (64). */
+const SECTION_NAMES = Object.keys(SECTIONS) as SectionName[];
+const COMBINATIONS: SectionName[][] = Array.from({ length: 2 ** SECTION_NAMES.length }, (_, mask) =>
+  SECTION_NAMES.filter((_, bit) => (mask >> bit) & 1),
 );
 
 describe('buildModules', () => {
@@ -222,6 +239,9 @@ describe('buildModules', () => {
         ...(has('calendar') ? ['calendar'] : []),
         ...(has('sites') ? ['sites'] : []),
         ...(has('github') ? ['dependabot-alerts'] : []),
+        ...(has('github') && has('alerts') ? ['ci-pr-alerts'] : []),
+        ...(has('github') && has('guild') ? ['pending-prs'] : []),
+        ...(has('github') ? ['agents-weekly-report'] : []),
         ...(has('github') || has('contact') || has('sites') ? ['weekly-report'] : []),
         'service-incidents',
         'bot-health',
@@ -317,5 +337,169 @@ describe('buildModules : bilan de la semaine', () => {
     ]);
     expect(modulesFor(configWith(['sites'])).map((m) => m.name)).toContain('weekly-report');
     expect(modulesFor(configWith(['calendar'])).map((m) => m.name)).not.toContain('weekly-report');
+  });
+});
+
+describe('buildModules : STATUS_URL seul, sans github', () => {
+  it('sites, bilan de la semaine, incidents et santé ; aucun module GitHub', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const modules = modulesFor(configWith(['sites']));
+    expect(modules.map((m) => m.name)).toEqual([
+      'sites',
+      'weekly-report',
+      'service-incidents',
+      'bot-health',
+    ]);
+    expect(modules.at(-1)?.tasks).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('buildModules : PR, alertes et agents (#10, #12, #13, #14)', () => {
+  const field = (modules: { name: string }[], name: string, key: string): unknown =>
+    (modules.find((m) => m.name === name) as unknown as Record<string, unknown>)[key];
+
+  it('un seul PullRequestClient pour /pr, les alertes et le bilan des agents', () => {
+    const modules = modulesFor(configWith(['github', 'alerts', 'guild']));
+    const shared = field(modules, 'pending-prs', 'github');
+    expect(shared).toBeDefined();
+    expect(field(modules, 'ci-pr-alerts', 'pullRequests')).toBe(shared);
+    expect(field(modules, 'agents-weekly-report', 'pullRequests')).toBe(shared);
+  });
+
+  it('CiPrAlerts : salon, dépôts et ALERTS_POLL_CRON ; StateStore partagé ; ChannelMessenger', () => {
+    const state = new InMemoryStateStore();
+    const modules = buildModules(
+      configWith(['github', 'alerts'], {
+        ALERTS_REPOS: 'octo-user/demo-a, octo-user/demo-b',
+        ALERTS_POLL_CRON: '*/2 * * * *',
+      }),
+      {
+        messenger: new FakeMessenger(),
+        logger: new FakeLogger(),
+        client: NO_CLIENT,
+        state,
+        disabledModules: () => [],
+      },
+    );
+    const alerts = modules.find((m) => m.name === 'ci-pr-alerts');
+    expect(alerts).toBeInstanceOf(CiPrAlerts);
+    expect(alerts?.tasks?.map((t) => [t.name, t.cron])).toEqual([['poll', '*/2 * * * *']]);
+    expect(field(modules, 'ci-pr-alerts', 'channelId')).toBe('600000000000000006');
+    expect(field(modules, 'ci-pr-alerts', 'repos')).toEqual([
+      'octo-user/demo-a',
+      'octo-user/demo-b',
+    ]);
+    expect(field(modules, 'ci-pr-alerts', 'state')).toBe(state);
+    expect(field(modules, 'ci-pr-alerts', 'channel')).toBeInstanceOf(DiscordChannelMessenger);
+  });
+
+  it('alertes sans github : pas de CiPrAlerts, et BotHealth signale la section en DM', async () => {
+    const messenger = new FakeMessenger();
+    const modules = buildModules(configWith(['alerts']), {
+      messenger,
+      logger: new FakeLogger(),
+      client: NO_CLIENT,
+      state: new InMemoryStateStore(),
+      disabledModules: () => [],
+    });
+    expect(modules.map((m) => m.name)).not.toContain('ci-pr-alerts');
+    await modules.at(-1)?.events?.ready?.();
+    expect(messenger.sent[0]).toContain('`alerts`');
+    expect(messenger.sent[0]).toContain('`GITHUB_TOKEN`');
+    expect(messenger.sent[0]).not.toContain('octo-user');
+  });
+
+  it('AgentsWeeklyReport : AGENTS_REPORT_CRON, AGENT_PR_MARKER et TZ', () => {
+    const modules = modulesFor(
+      configWith(['github'], {
+        AGENTS_REPORT_CRON: '0 8 * * 1',
+        AGENT_PR_MARKER: '<!-- agent-factice -->',
+        TZ: 'UTC',
+      }),
+    );
+    const agents = modules.find((m) => m.name === 'agents-weekly-report');
+    expect(agents).toBeInstanceOf(AgentsWeeklyReport);
+    expect(agents?.tasks?.map((t) => t.cron)).toEqual(['0 8 * * 1']);
+    expect(field(modules, 'agents-weekly-report', 'config')).toEqual({
+      cron: '0 8 * * 1',
+      marker: '<!-- agent-factice -->',
+      timezone: 'UTC',
+    });
+  });
+
+  it('/pr : seulement avec github et DISCORD_GUILD_ID ; sinon un journal info, sans valeur', () => {
+    const withGuild = modulesFor(configWith(['github', 'guild']));
+    const pending = withGuild.find((m) => m.name === 'pending-prs');
+    expect(pending).toBeInstanceOf(PendingPrs);
+    expect(pending?.commands?.map((c) => c.data.name)).toEqual(['pr']);
+
+    const logger = new FakeLogger();
+    const config = configWith(['github']);
+    expect(pendingPrsModule(config, pullRequestClient(config, logger), logger)).toBeUndefined();
+    expect(logger.byLevel('info').map((e) => e.context)).toEqual([
+      { module: 'pending-prs', missing: 'DISCORD_GUILD_ID' },
+    ]);
+    expect(pendingPrsModule(configWith(['guild']), undefined, logger)).toBeUndefined();
+  });
+
+  it('sans github : ni client des PR, ni alertes, ni agents', () => {
+    const config = configWith(['alerts', 'guild']);
+    const logger = new FakeLogger();
+    expect(pullRequestClient(config, logger)).toBeUndefined();
+    expect(
+      alertsModule(config, undefined, NO_CLIENT, logger, new InMemoryStateStore()),
+    ).toBeUndefined();
+    expect(agentsModule(config, undefined, new FakeMessenger(), logger)).toBeUndefined();
+  });
+});
+
+describe('buildBotDeps (ce que main() passe au Bot)', () => {
+  function runtime() {
+    return { client: new FakeClient(), scheduler: new FakeScheduler(), logger: new FakeLogger() };
+  }
+
+  it('passe le jeton, OWNER_USER_ID, et DISCORD_GUILD_ID s’il est posé', () => {
+    const deps = runtime();
+    expect(buildBotDeps(configWith([]), deps)).toEqual({
+      ...deps,
+      token: 'fake-discord-token-value',
+      ownerUserId: '100000000000000001',
+    });
+    expect(buildBotDeps(configWith(['guild']), deps)).toEqual({
+      ...deps,
+      token: 'fake-discord-token-value',
+      ownerUserId: '100000000000000001',
+      guildId: '400000000000000004',
+    });
+  });
+
+  it('de bout en bout : /pr est enregistrée sur DISCORD_GUILD_ID et réservée à OWNER_USER_ID', async () => {
+    const config = configWith(['github', 'guild']);
+    const deps = runtime();
+    const bot = new Bot(buildBotDeps(config, deps));
+    const logger = new FakeLogger();
+    const pending = pendingPrsModule(config, pullRequestClient(config, logger), logger);
+    if (pending === undefined) throw new Error('pending-prs attendu');
+    bot.register(pending);
+    await bot.start();
+    deps.client.emitReady();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(deps.client.application?.setCalls.map((c) => c.guildId)).toEqual(['400000000000000004']);
+    expect(deps.client.loginToken).toBe('fake-discord-token-value');
+    expect((bot as unknown as { ownerUserId: unknown }).ownerUserId).toBe('100000000000000001');
+    await bot.stop();
+  });
+
+  it('sans guildId, le Bot refuse de démarrer un module à commande (d’où le branchement)', async () => {
+    const config = configWith(['github', 'guild']);
+    const deps = runtime();
+    const bot = new Bot(buildBotDeps({ ...config, guildId: undefined }, deps));
+    const logger = new FakeLogger();
+    const pending = pendingPrsModule(config, pullRequestClient(config, logger), logger);
+    if (pending === undefined) throw new Error('pending-prs attendu');
+    bot.register(pending);
+    await expect(bot.start()).rejects.toMatchObject({ code: 'DISCORD_GUILD_ID' });
   });
 });

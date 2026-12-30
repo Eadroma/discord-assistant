@@ -16,7 +16,7 @@ Où va chaque secret :
 | Jeton GitHub | oui | `/etc/discord-assistant/env` (`GITHUB_TOKEN`) |
 | Clé JSON du compte de service Google | oui | `/etc/discord-assistant/google-sa.json` |
 
-Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage. Le bilan de la semaine (`WEEKLY_CRON`, dimanche 20 h par défaut) s'active dès que le relais de contact ou les modules GitHub sont configurés : il additionne les 7 jours qui précèdent le jour du bilan (commits, PR fusionnées, dépôts les plus actifs, messages de contact). Ses compteurs quotidiens restent 14 jours dans `state.json` : des nombres et des noms de dépôts, jamais un titre ni un message.
+Les modules sont facultatifs : un module dont les variables sont vides est désactivé (le journal l'indique). Seuls `DISCORD_TOKEN` et `OWNER_USER_ID` sont obligatoires. Tu peux donc sauter l'étape 3, 4 ou 4 bis si tu ne veux pas les modules GitHub, l'agenda ou la surveillance des sites. Les incidents GitHub, Discord et Vercel sont toujours suivis : ils ne demandent aucun réglage. Le bilan de la semaine (`WEEKLY_CRON`, dimanche 20 h par défaut) s'active dès que le relais de contact, les modules GitHub ou la surveillance des sites sont configurés. Il couvre du dimanche précédent au samedi, parce que le récap GitHub de 21 h du dimanche n'est pas encore enregistré à 20 h (décision du PO). Il additionne commits, PR fusionnées, dépôts les plus actifs, messages de contact, nouvelles étoiles et disponibilité de chaque site. La disponibilité est arrondie à l'inférieur à 0,1 %, comme sur eadroma-dev : « 100,0 % » veut dire aucun échec. Ses compteurs quotidiens restent 14 jours dans `state.json` : des nombres, des noms de dépôts et des ids de sites, jamais un titre ni un message. Les alertes CI et PR (étape 4 ter) et la commande `/pr` sont facultatives elles aussi.
 
 ---
 
@@ -34,9 +34,11 @@ Les modules sont facultatifs : un module dont les variables sont vides est désa
 
 ### 1.2 Inviter le bot
 1. Onglet **OAuth2**, section **OAuth2 URL Generator** :
-   - **Scopes** : coche `bot` uniquement.
-   - **Bot Permissions** : coche **View Channels** et **Read Message History**, rien d'autre (pas Send Messages : le bot n'écrit qu'en message privé).
+   - **Scopes** : coche `bot`, et `applications.commands` si tu veux la commande `/pr`. Rien d'autre.
+   - **Bot Permissions** : coche **View Channels** et **Read Message History**, rien d'autre. Pas Send Messages au niveau du serveur : le bot écrit en message privé, et seulement dans le salon d'alertes s'il est configuré (droit donné sur ce seul salon, étape 1.4).
 2. Ouvre l'URL générée, choisis le serveur où arrivent les messages du formulaire de contact, valide.
+
+Si le bot a été invité sans `applications.commands` et que tu veux `/pr`, rouvre une URL générée avec les deux scopes : l'invitation se met à jour, sans retirer le bot.
 
 Le bot ne peut t'écrire en privé que s'il partage un serveur avec toi, et si tu acceptes les messages privés des membres de ce serveur (clic droit sur le serveur, **Paramètres de confidentialité**, **Messages privés**).
 
@@ -48,7 +50,17 @@ Le plus simple : un serveur dédié, où il n'y a que toi, le bot et le salon de
 1. **Paramètres du serveur**, **Rôles**, ouvre le rôle du bot (il porte son nom) : décoche **Voir les salons** et **Voir les anciens messages**. Le bot n'a plus aucun droit de lecture au niveau du serveur.
 2. Le bot hérite quand même des droits de `@everyone`. Si `@everyone` peut voir les salons (cas par défaut), refuse **Voir les salons** au rôle du bot sur chaque catégorie et chaque salon autre que celui de contact (**Modifier la catégorie** ou **Modifier le salon**, **Permissions**, ajoute le rôle du bot, croix rouge sur **Voir les salons**).
 3. Sur le salon de contact : **Modifier le salon**, **Permissions**, ajoute le rôle du bot, autorise (coche verte) **Voir les salons** et **Voir les anciens messages**. Rien d'autre.
-4. Vérifie : **Paramètres du serveur**, **Rôles**, rôle du bot, **Voir le serveur en tant que rôle**. Seul le salon de contact doit apparaître. Refais cette vérification chaque fois que tu crées un salon.
+4. Vérifie : **Paramètres du serveur**, **Rôles**, rôle du bot, **Voir le serveur en tant que rôle**. Seuls le salon de contact (et le salon d'alertes, étape 1.4) doivent apparaître. Refais cette vérification chaque fois que tu crées un salon.
+
+### 1.4 Salon d'alertes CI et PR (facultatif)
+Les alertes citent des noms de dépôts, des titres de PR et des messages de commit. **Le salon doit être privé : seuls toi et le bot y ont accès.** Ne mets des dépôts privés dans `ALERTS_REPOS` que dans ce cas.
+
+1. Crée un salon textuel, par exemple `#alertes-ci`, dans le serveur du bot.
+2. **Modifier le salon**, **Permissions** : sur `@everyone`, croix rouge sur **Voir le salon** (le salon devient privé). Ajoute ton compte avec **Voir le salon**.
+3. Ajoute le rôle du bot, coche verte sur **Voir le salon** et **Envoyer des messages**. Rien d'autre.
+4. Vérifie avec **Voir le serveur en tant que rôle** sur `@everyone` : le salon ne doit pas apparaître.
+
+Le bot ne vérifie pas au démarrage que le salon est privé : c'est à toi de le faire. Sans **Voir le salon** ou **Envoyer des messages** sur ce salon, les alertes ne partent pas (elles restent à envoyer et repartent quand le droit est rendu), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
 
 ---
 
@@ -66,12 +78,14 @@ Le plus simple : un serveur dédié, où il n'y a que toi, le bot et le salon de
    L'id est le nombre juste après `/webhooks/` (ici `100000000000000003`). C'est `CONTACT_WEBHOOK_ID`. Ce qui suit est le **jeton du webhook** : quiconque l'a peut poster dans ton salon. Ne colle jamais l'URL entière ailleurs que dans un éditeur local, garde seulement l'id, puis vide le presse-papiers.
 
    Le bot ne relaie que les messages de ce webhook : ce qu'un autre membre ou un autre webhook écrit dans le salon n'est pas transféré.
+5. Le serveur (pour `/pr`) : clic droit sur l'icône du serveur, **Copier l'identifiant du serveur**. C'est `DISCORD_GUILD_ID`. Sans lui, `/pr` n'est pas enregistrée ; le reste fonctionne.
+6. Le salon d'alertes (étape 1.4) : clic droit sur le salon, **Copier l'identifiant du salon**. C'est `ALERTS_CHANNEL_ID`.
 
 ---
 
 ## 3. Jeton GitHub (modules GitHub, facultatif)
 
-Un jeton dédié au bot, en lecture seule, qui expire. Il sert au récap du soir (avec la section « Sur tes dépôts »), aux alertes Dependabot et au contrôle de son expiration.
+Un jeton dédié au bot, en lecture seule, qui expire. Il sert au récap du soir (avec la section « Sur tes dépôts »), aux alertes Dependabot, au contrôle de son expiration, aux alertes CI et PR, à `/pr` et au bilan des PR des agents.
 
 1. GitHub, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
 2. **Token name** : par exemple `discord-assistant`. **Description** : « récap quotidien, lecture seule ».
@@ -84,7 +98,10 @@ Un jeton dédié au bot, en lecture seule, qui expire. Il sert au récap du soir
    |---|---|---|
    | Metadata | dépôt | obligatoire, ajoutée d'office par GitHub ; lister tes dépôts, leurs étoiles et leurs forks |
    | Contents | dépôt | comparer des commits (`/repos/{owner}/{repo}/compare/...`) |
-   | Pull requests | dépôt | lire les pull requests |
+   | Pull requests | dépôt | lire les pull requests et leurs relectures |
+   | Checks | dépôt | lire l'état de la CI d'une PR (check runs) |
+   | Commit statuses | dépôt | lire les statuts de commit d'une PR |
+   | Actions | dépôt | lire les runs de CI de `main` (alertes CI) |
    | Dependabot alerts | dépôt | lire les alertes Dependabot ouvertes |
    | Events | compte | facultatif : seulement pour voir aussi tes événements privés |
 
@@ -124,6 +141,16 @@ curl -s -o /dev/null -w '%{http_code}\n' https://eadroma.dev/api/status   # 200 
 ```
 
 Une URL invalide (http, identifiants, port) désactive le module, et le DM de santé du démarrage le signale.
+
+---
+
+## 4 ter. Alertes CI et PR, `/pr` et bilan des agents (facultatif)
+
+Tous les trois utilisent le jeton GitHub de l'étape 3.
+
+- **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules (espaces, virgule finale et doublons ignorés). Chaque minute (`ALERTS_POLL_CRON`), le bot écrit dans le salon « CI en échec sur `main` » une fois par run en échec, et « CI verte · aucun changement demandé sur GitHub » une fois par nouvelle tête de PR qui remplit ces deux conditions. Le premier passage prend l'existant comme base, sans alerte.
+- **`/pr`** : `DISCORD_GUILD_ID` (étape 2) et le scope `applications.commands` (étape 1.2). La commande liste tes PR ouvertes avec CI, relectures et ancienneté. Seul `OWNER_USER_ID` peut la lancer ; la réponse est éphémère (toi seul la vois).
+- **Bilan des PR des agents** : chaque lundi à 9 h (`AGENTS_REPORT_CRON`), un DM sur les PR de la semaine précédente signées par un agent, reconnues au texte `AGENT_PR_MARKER` dans leur description (par défaut, la ligne d'attribution « Generated with [Claude Code] »). Vide, elle vaut la valeur par défaut ; une valeur posée de moins de 8 caractères arrête le bot au démarrage. N'importe qui peut recopier ce texte dans une PR publique : cela ne fausse que le bilan.
 
 ---
 
@@ -230,6 +257,9 @@ Contenu (une variable par ligne, `NOM=valeur`, sans `export` ni espaces autour d
 DISCORD_TOKEN=remplacer-par-le-jeton-du-bot
 OWNER_USER_ID=100000000000000001
 
+# Commande /pr (vide = pas de commande)
+DISCORD_GUILD_ID=100000000000000004
+
 # Général
 TZ=Europe/Paris
 STATE_DIR=/var/lib/discord-assistant
@@ -238,12 +268,20 @@ STATE_DIR=/var/lib/discord-assistant
 CONTACT_CHANNEL_ID=100000000000000002
 CONTACT_WEBHOOK_ID=100000000000000003
 
-# Modules GitHub : récap, alertes Dependabot, expiration du jeton (vide = désactivés)
+# Modules GitHub : récap, alertes Dependabot, expiration du jeton, bilan des agents (vide = désactivés)
 GITHUB_USERNAME=<compte>
 GITHUB_TOKEN=remplacer-par-le-jeton-github
+# Un seul récap par jour, sinon le bilan de la semaine compte deux fois commits et étoiles
 GITHUB_RECAP_CRON=0 21 * * *
 DEPENDABOT_CRON=0 9 * * *
 HEALTH_CRON=0 9 * * *
+AGENTS_REPORT_CRON=0 9 * * 1
+# AGENT_PR_MARKER=Generated with [Claude Code]
+
+# Alertes CI et PR (vide = désactivées ; demande aussi GITHUB_*) : salon PRIVÉ uniquement
+ALERTS_CHANNEL_ID=100000000000000006
+ALERTS_REPOS=<compte>/<depot-a>,<compte>/<depot-b>
+ALERTS_POLL_CRON=* * * * *
 
 # Module agenda (vide = désactivé)
 GOOGLE_CALENDAR_ID=<id-de-l-agenda>
@@ -254,7 +292,7 @@ AGENDA_CRON=30 7 * * *
 STATUS_URL=https://eadroma.dev/api/status
 SITES_CRON=*/5 * * * *
 
-# Bilan de la semaine (actif avec le module contact ou les modules GitHub)
+# Bilan de la semaine (actif avec le module contact, les modules GitHub ou les sites)
 WEEKLY_CRON=0 20 * * 0
 
 # Incidents GitHub, Discord et Vercel (toujours actif)
@@ -339,10 +377,25 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | DM de santé : `dependabot-alerts` : échec du démarrage (`permission-dependabot`) | le jeton n'a pas la permission **Dependabot alerts** en lecture (étape 3) |
 | DM de santé : `sites` : configuration incomplète, manque `STATUS_URL` | `STATUS_URL` vide ou invalide (pas https, identifiants ou port) (étape 4 bis) |
 | Journal : `liste des sites indisponible` avec `code="307"`, et aucun DM de panne | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
+| `/pr` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
+| `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
+| Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
+| DM de santé : `alerts` : configuration incomplète, manque `GITHUB_TOKEN` | les alertes demandent aussi `GITHUB_USERNAME` et `GITHUB_TOKEN` (étape 3) |
+| `ConfigError [ALERTS_REPOS]` au démarrage | `ALERTS_REPOS` vide, plus de 10 dépôts, ou un élément qui n'est pas `propriétaire/nom` |
+| `ConfigError [AGENT_PR_MARKER]` au démarrage | `AGENT_PR_MARKER` de 1 à 7 caractères : allonge-le, ou retire la ligne pour garder la valeur par défaut |
+| `ConfigError [TZ]` au démarrage | `TZ` n'est pas un fuseau IANA (`Europe/Paris`, `UTC`…) |
 | Récap agenda en erreur 404 | agenda pas partagé avec le compte de service, ou mauvais `GOOGLE_CALENDAR_ID` (étape 4) |
 | `Permission denied` sur l'état | `STATE_DIR` ne pointe pas sur `/var/lib/discord-assistant`, le seul dossier inscriptible |
 | `update.sh` : `le retour arrière a échoué aussi (git reset, npm ci ou build)` | `npm ci` ou le build échoue durablement (réseau, disque plein) : ne redémarre pas le service, corrige la cause, puis relance `update.sh` |
 | `update.sh` : `le retour arrière a échoué aussi : … ne tient pas non plus` | l'ancienne version plante aussi, donc la cause n'est pas le code : lis `journalctl -u discord-assistant -n 50` (souvent `/etc/discord-assistant/env` ou Discord) |
+
+## Limites connues
+
+- **Un seul récap GitHub par jour** (`GITHUB_RECAP_CRON`) : avec deux, le bilan de la semaine compte deux fois les commits et les étoiles du jour.
+- Un message de contact peut être compté deux fois si l'écriture de `state.json` échoue : il est relayé et compté de nouveau au redémarrage suivant.
+- Un message de contact rattrapé après une longue coupure compte le jour où il a été posté : si le bilan de cette semaine est déjà parti, il n'apparaît dans aucun bilan.
+- Si la section « Sur tes dépôts » échoue, ce jour compte 0 étoile.
+- Une `STATUS_URL` qui répond 307 (`www.` par exemple) n'est jamais lue : aucun site surveillé, aucun DM, seulement `code="307"` au journal (étape 4 bis).
 
 ## En cas de fuite d'un secret
 Révoque-le d'abord, remplace-le ensuite dans `/etc/discord-assistant/env`, puis `sudo systemctl restart discord-assistant` :
