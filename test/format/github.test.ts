@@ -298,6 +298,30 @@ describe('formatGitHubRecapEmbed : limites Discord', () => {
     }
   });
 
+  it('coupe un nom de dépôt de plus de 256 caractères sans laisser de « \\ » isolé', () => {
+    // « octo/x » puis des « \\- » : la coupe à 255 tombe juste après un « \\ ».
+    const repo = `octo/x${'-'.repeat(200)}`;
+    const name = recap([issueEvent(repo, 1)]).embed.fields[0]?.name ?? '';
+    expect(name.length).toBeLessThanOrEqual(EMBED_LIMITS.fieldName);
+    expect(name.endsWith('…')).toBe(true);
+    expect(name).not.toMatch(/(^|[^\\])(\\\\)*\\…$/);
+  });
+
+  it('compte le titre dans les 6000 caractères, au caractère près', () => {
+    // Cinq dépôts pleins, puis un sixième de longueur variable : un des cas tombe à moins de la
+    // longueur du titre sous 6000, là où l'oubli du titre ferait dépasser la limite.
+    const full = Array.from({ length: 5 }, (_, d) =>
+      Array.from({ length: 30 }, (_, i) => issueEvent(`octo/d${String(d)}`, i, 'y'.repeat(60))),
+    ).flat();
+    // Huit lignes au sixième dépôt : le balayage passe par la zone où seul le titre fait dépasser.
+    for (let extra = 1; extra <= 100; extra++) {
+      const last = Array.from({ length: 8 }, (_, i) =>
+        issueEvent('octo/z', i, i === 0 ? 'z'.repeat(extra) : 'z'.repeat(60)),
+      );
+      expect(embedLength(recap([...full, ...last]))).toBeLessThanOrEqual(EMBED_LIMITS.total);
+    }
+  });
+
   it('le résumé reste court', () => {
     const events = Array.from({ length: 30 }, (_, i) => issueEvent(`octo/d${String(i)}`, i));
     expect(recap(events).content.length).toBeLessThan(2000);
@@ -311,12 +335,14 @@ describe('formatGitHubRecapEmbed : liens et messages de commit', () => {
       issues: [
         othersIssue({ number: 1, url: 'https://evil.example/x' }),
         othersIssue({ number: 2, url: 'https://github.com/octo/demo/issues/2) [x](https://evil' }),
+        othersIssue({ number: 3, url: 'https://github.com/o/r/issues/3)x' }),
       ],
     });
     expect(value(message, 'À regarder')).toBe(
       [
         '- Issue de visiteuse sur octo/demo : \\#1 Un titre',
         '- Issue de visiteuse sur octo/demo : \\#2 Un titre',
+        '- Issue de visiteuse sur octo/demo : \\#3 Un titre',
       ].join('\n'),
     );
   });
@@ -332,6 +358,21 @@ describe('formatGitHubRecapEmbed : liens et messages de commit', () => {
       },
     ]);
     expect(value(message, 'octo/a')).toBe('- 2 commits\n  - fix: un');
+  });
+
+  it('garde un message de commit de 72 caractères entier, coupe à 73', () => {
+    const message = recap([
+      {
+        kind: 'push',
+        repo: 'octo/a',
+        createdAt: at,
+        branch: 'main',
+        commits: { count: 2, messages: ['a'.repeat(72), 'b'.repeat(73)] },
+      },
+    ]);
+    expect(value(message, 'octo/a')).toBe(
+      ['- 2 commits', `  - ${'a'.repeat(72)}`, `  - ${'b'.repeat(71)}…`].join('\n'),
+    );
   });
 
   it('coupe un message de commit à 72 caractères, un titre de PR à 120', () => {
