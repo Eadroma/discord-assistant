@@ -174,6 +174,12 @@ describe('UpstashUptimeStore', () => {
     });
   });
 
+  it('URL avec un chemin et une barre finale : le point d’appel est <chemin>/pipeline', async () => {
+    const upstash = new FakeUpstash();
+    await store(upstash, `${URL_OK}/rest/v1/`).record(AT, [{ siteId: 'a', ok: true }], []);
+    expect(upstash.requests[0]?.url).toBe(`${URL_OK}/rest/v1/pipeline`);
+  });
+
   it('une barre finale de l’URL est retirée', async () => {
     const upstash = new FakeUpstash();
     await store(upstash, `${URL_OK}/`).record(AT, [{ siteId: 'a', ok: true }], []);

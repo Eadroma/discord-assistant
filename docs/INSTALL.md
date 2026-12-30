@@ -227,7 +227,12 @@ Le code appartient à `ubuntu`, pas à `discord-assistant` : le service peut le 
 sudo install -d -o ubuntu -g ubuntu -m 755 /opt/discord-assistant
 ```
 
-Tant que le dépôt est **privé**, clone-le avec une clé de déploiement en lecture seule :
+Le dépôt est public : clone-le en https, sans clé ni jeton.
+```sh
+git clone https://github.com/<compte>/discord-assistant.git /opt/discord-assistant
+```
+
+Seulement si tu déploies depuis un fork **privé** : clone-le plutôt avec une clé de déploiement en lecture seule.
 ```sh
 ssh-keygen -t ed25519 -N '' -C discord-assistant-deploy -f ~/.ssh/discord-assistant-deploy
 cat ~/.ssh/discord-assistant-deploy.pub
@@ -243,7 +248,6 @@ Host github-discord-assistant
 EOF
 git clone github-discord-assistant:<compte>/discord-assistant.git /opt/discord-assistant
 ```
-Quand le dépôt sera **public**, plus besoin de clé : `git clone https://github.com/<compte>/discord-assistant.git /opt/discord-assistant`.
 
 Puis compile :
 ```sh

@@ -51,10 +51,12 @@ interface SiteState {
   /** DM « en panne » envoyé pour cette série. */
   alerted: boolean;
   /**
-   * Fin de la panne déjà passée à l'UptimeStore, alors que le DM « rétabli » n'est pas encore
-   * parti (l'alerte reste ouverte) : la panne n'est pas écrite une seconde fois. Absent sinon.
+   * DM « rétabli » à renvoyer : il a raté au premier succès. Vaut le début (ISO) de la panne
+   * signalée, pour la durée du DM. La série d'échecs, elle, est close à ce succès (`failures`,
+   * `downSince` et `alerted` repartent de zéro) : une nouvelle panne avant le renvoi est une
+   * nouvelle série, écrite à part dans l'historique, sans second DM « en panne ». Absent sinon.
    */
-  outageLogged?: true;
+  recoveryPending?: string;
 }
 
 /**
@@ -194,8 +196,10 @@ export class SiteMonitor implements Module {
   }
 
   /**
-   * Succès. Une panne (au moins {@link FAILURES_BEFORE_ALERT} échecs de suite, ou alerte envoyée)
-   * finit ici : elle est ajoutée à `outages` (premier échec → ce passage), une seule fois.
+   * Succès : la série d'échecs se ferme toujours ici. Si c'était une panne (au moins
+   * {@link FAILURES_BEFORE_ALERT} échecs de suite), elle est ajoutée à `outages` (premier échec →
+   * ce passage) ; la série étant close, elle ne peut pas l'être deux fois. Puis le DM « rétabli »
+   * part si une alerte est ouverte (celle de cette série, ou un DM raté plus tôt).
    */
   private async onSuccess(
     site: Site,
@@ -205,16 +209,18 @@ export class SiteMonitor implements Module {
   ): Promise<SiteState> {
     const healthy: SiteState = { failures: 0, downSince: undefined, alerted: false };
     const wasDown = previous.alerted || previous.failures >= FAILURES_BEFORE_ALERT;
-    if (wasDown && previous.downSince !== undefined && previous.outageLogged !== true) {
+    if (wasDown && previous.downSince !== undefined) {
       outages.push({ siteId: site.id, start: new Date(previous.downSince), end: now });
     }
-    if (!previous.alerted) return healthy;
-    const since = previous.downSince === undefined ? now : new Date(previous.downSince);
+    // Début de l'alerte ouverte : un « rétabli » à renvoyer garde le début de la panne signalée.
+    const alertSince =
+      previous.recoveryPending ?? (previous.alerted ? previous.downSince : undefined);
+    if (alertSince === undefined && !previous.alerted) return healthy;
+    const since = alertSince === undefined ? now : new Date(alertSince);
     const sent = await this.send(site, formatSiteRecovered(site, now.getTime() - since.getTime()));
     if (sent) this.logger.info('site rétabli', { site: site.id });
-    // DM raté : l'alerte reste ouverte, le « rétabli » repartira au prochain succès ; la panne,
-    // elle, est déjà passée à l'historique.
-    return sent ? healthy : { ...previous, outageLogged: true };
+    // DM raté : il repartira au prochain succès ; la série, elle, est close (et déjà écrite).
+    return sent ? healthy : { ...healthy, recoveryPending: since.toISOString() };
   }
 
   private async onFailure(
@@ -227,16 +233,18 @@ export class SiteMonitor implements Module {
       failures: previous.failures + 1,
       downSince: previous.downSince ?? now.toISOString(),
       alerted: previous.alerted,
-      // Alerte toujours ouverte (DM « rétabli » raté) dont la panne est déjà écrite : elle ne
-      // l'est pas une seconde fois.
-      ...(previous.outageLogged === true ? { outageLogged: true as const } : {}),
+      ...(previous.recoveryPending === undefined
+        ? {}
+        : { recoveryPending: previous.recoveryPending }),
     };
     this.logger.info('échec du site', {
       site: site.id,
       code: errorCode({ code }) ?? 'erreur',
       failures: next.failures,
     });
-    if (next.alerted || next.failures < FAILURES_BEFORE_ALERT) return next;
+    // Une alerte encore ouverte (« rétabli » à renvoyer) ne donne pas un second DM « en panne ».
+    if (next.alerted || next.recoveryPending !== undefined) return next;
+    if (next.failures < FAILURES_BEFORE_ALERT) return next;
     const since = new Date(next.downSince ?? now.toISOString());
     const sent = await this.send(site, formatSiteDown(site, since, this.timezone));
     if (sent) this.logger.warn('site en panne', { site: site.id });
@@ -327,7 +335,7 @@ export class SiteMonitor implements Module {
 
 function toSiteState(value: unknown): SiteState | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { failures, downSince, alerted, outageLogged } = value as Record<string, unknown>;
+  const { failures, downSince, alerted, recoveryPending } = value as Record<string, unknown>;
   if (typeof failures !== 'number' || !Number.isInteger(failures) || failures < 0) return undefined;
   if (
     downSince !== undefined &&
@@ -336,5 +344,7 @@ function toSiteState(value: unknown): SiteState | undefined {
     return undefined;
   }
   const state: SiteState = { failures, downSince, alerted: alerted === true };
-  return outageLogged === true ? { ...state, outageLogged: true } : state;
+  return typeof recoveryPending === 'string' && !Number.isNaN(Date.parse(recoveryPending))
+    ? { ...state, recoveryPending }
+    : state;
 }

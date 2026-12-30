@@ -649,6 +649,43 @@ describe('SiteMonitor : historique Upstash (#40)', () => {
     ]);
   });
 
+  it('DM « rétabli » raté puis nouvelle panne avant le renvoi : deux pannes écrites (scénario QA)', async () => {
+    const { upstash, sent, pass, at, failDm } = recorded();
+    at(new Date('2026-01-01T10:00:00Z'));
+    await pass(500); // 10:00
+    await pass(500); // 10:05 : DM « en panne »
+    failDm(true);
+    await pass(200); // 10:10 : panne 10:00 → 10:10 écrite, DM « rétabli » raté
+    failDm(false);
+    await pass(500); // 10:15
+    await pass(500); // 10:20 : pas de second DM « en panne », l'alerte est encore ouverte
+    await pass(500); // 10:25
+    await pass(200); // 10:30 : seconde panne écrite, DM « rétabli » enfin envoyé
+    expect(outages(upstash)).toEqual([
+      { start: '2026-01-01T10:15:00.000Z', end: '2026-01-01T10:30:00.000Z' },
+      { start: '2026-01-01T10:00:00.000Z', end: '2026-01-01T10:10:00.000Z' },
+    ]);
+    expect(sent.filter((t) => t.startsWith('**Site en panne**'))).toHaveLength(1);
+    const recovered = sent.filter((t) => t.startsWith('**Site rétabli**'));
+    expect(recovered).toHaveLength(1);
+    // Durée de l'alerte signalée : de 10:00 au DM effectif de 10:30.
+    expect(recovered[0]).toContain('Durée de la panne : 30 min');
+    // La série est close : un succès de plus n'écrit rien et n'envoie rien.
+    await pass(200);
+    expect(outages(upstash)).toHaveLength(2);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('changement de jour UTC entre deux passages (23:50Z puis 00:00Z) : deux clés distinctes', async () => {
+    const { upstash, pass, at } = recorded();
+    at(new Date('2026-01-01T23:50:00Z'));
+    await pass(200); // 23:50Z
+    at(new Date('2026-01-02T00:00:00Z'));
+    await pass(500); // 00:00Z le 2
+    expect(upstash.hash('uptime:demo-a:2026-01-01')).toEqual({ checks: 1, ok: 1 });
+    expect(upstash.hash('uptime:demo-a:2026-01-02')).toEqual({ checks: 1 });
+  });
+
   it('Upstash en 500 : avertissement avec le code seul, l’alerte part, le passage suivant écrit', async () => {
     const { upstash, logger, sent, pass } = recorded();
     upstash.status = 500;
