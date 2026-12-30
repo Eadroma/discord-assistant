@@ -1,6 +1,11 @@
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
-import { formatSiteDown, formatSiteRecovered } from '../format/sites.js';
+import {
+  formatListDown,
+  formatListRecovered,
+  formatSiteDown,
+  formatSiteRecovered,
+} from '../format/sites.js';
 import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { Outage, SiteCheck, UptimeStore } from '../services/UptimeStore.js';
@@ -39,8 +44,11 @@ export interface SiteMonitorDeps {
 export const DEFAULT_SITES_CRON = '*/5 * * * *';
 /** Échecs de suite avant le DM « en panne ». */
 export const FAILURES_BEFORE_ALERT = 2;
-/** Clés de `StateStore` : dernière liste connue, puis état de chaque site. */
+/** Passages de suite sans liste lisible avant le DM « liste illisible ». */
+export const LIST_FAILURES_BEFORE_ALERT = 3;
+/** Clés de `StateStore` : dernière liste connue, état de sa lecture, puis état de chaque site. */
 export const LIST_KEY = 'sites:list';
+export const LIST_STATE_KEY = 'sites:listState';
 export const STATE_KEY = 'sites:state';
 
 /** État d'un site entre deux passages (et deux démarrages). */
@@ -62,7 +70,9 @@ interface SiteState {
 /**
  * Surveille les sites listés par `/api/status` : DM « en panne » après
  * {@link FAILURES_BEFORE_ALERT} échecs de suite (une seule fois par panne), puis DM « rétabli »
- * avec la durée. L'état est gardé dans `StateStore` : un redémarrage ne renvoie pas une alerte.
+ * avec la durée. Même principe pour la liste elle-même : un DM après
+ * {@link LIST_FAILURES_BEFORE_ALERT} passages de suite sans pouvoir la lire, puis un DM « rétablie ».
+ * L'état est gardé dans `StateStore` : un redémarrage ne renvoie pas une alerte.
  */
 export class SiteMonitor implements Module {
   public readonly name = 'sites';
@@ -77,6 +87,8 @@ export class SiteMonitor implements Module {
   private readonly counters: DailyCounters | undefined;
   private readonly uptime: UptimeStore | undefined;
   private running = false;
+  /** Lecture de la liste : lue une fois dans `StateStore`, puis la mémoire fait référence. */
+  private listState: SiteState | undefined;
 
   public constructor(deps: SiteMonitorDeps) {
     this.status = deps.status;
@@ -171,7 +183,7 @@ export class SiteMonitor implements Module {
   /**
    * Compteurs du jour (fuseau `TZ`) pour la disponibilité de la semaine : une vérification par
    * site sondé, et un succès s'il a répondu. Un passage ignoré (le précédent tournait encore) ou un
-   * hôte refusé ne compte pas. Clés par id de site (forme sûre) ; un échec est journalisé (code
+   * hôte refusé ne compte pas. Une seule écriture par passage. Clés par id de site (forme sûre) ; un échec est journalisé (code
    * seul) et n'arrête pas la surveillance.
    */
   private async count(
@@ -180,14 +192,18 @@ export class SiteMonitor implements Module {
     now: Date,
   ): Promise<void> {
     if (this.counters === undefined) return;
-    const day = localDay(now, this.timezone);
+    const counts: Record<string, number> = {};
+    const add = (key: string) => {
+      counts[key] = (counts[key] ?? 0) + 1;
+    };
+    for (const [i, site] of sites.entries()) {
+      const result = results[i];
+      if (result === undefined) continue;
+      add(`${COUNTER.siteChecksPrefix}${site.id}`);
+      if (result.ok) add(`${COUNTER.siteUpPrefix}${site.id}`);
+    }
     try {
-      for (const [i, site] of sites.entries()) {
-        const result = results[i];
-        if (result === undefined) continue;
-        await this.counters.increment(day, `${COUNTER.siteChecksPrefix}${site.id}`);
-        if (result.ok) await this.counters.increment(day, `${COUNTER.siteUpPrefix}${site.id}`);
-      }
+      await this.counters.incrementAll(localDay(now, this.timezone), counts);
     } catch (error) {
       this.logger.warn('compteurs de disponibilité non enregistrés', {
         code: errorCode(error) ?? 'erreur',
@@ -265,7 +281,8 @@ export class SiteMonitor implements Module {
   }
 
   /**
-   * Liste de la route ; si elle échoue, la dernière liste connue (journalisée, sans DM). Une liste
+   * Liste de la route ; si elle échoue, la dernière liste connue (journalisée ; DM au
+   * {@link LIST_FAILURES_BEFORE_ALERT}e échec de suite, voir {@link onListFailure}). Une liste
    * fraîche est sondée même si elle ne peut pas être mémorisée (échec journalisé à part).
    */
   private async sites(): Promise<Site[]> {
@@ -278,8 +295,10 @@ export class SiteMonitor implements Module {
         code: errorCode(error) ?? 'erreur',
         sites: last.length,
       });
+      await this.onListFailure(errorCode(error) ?? 'erreur', last.length);
       return last;
     }
+    await this.onListSuccess();
     if (list.truncated) {
       this.logger.warn('liste des sites tronquée', { code: 'sites-truncated', max: MAX_SITES });
     }
@@ -291,6 +310,76 @@ export class SiteMonitor implements Module {
       });
     }
     return list.sites;
+  }
+
+  /** Échec de lecture de la liste : un seul DM par série ; raté, il repart au passage suivant. */
+  private async onListFailure(code: string, known: number): Promise<void> {
+    const previous = await this.readListState();
+    const downSince = previous.downSince ?? this.now().toISOString();
+    const next: SiteState = {
+      failures: previous.failures + 1,
+      downSince,
+      alerted: previous.alerted,
+    };
+    if (!next.alerted && next.failures >= LIST_FAILURES_BEFORE_ALERT) {
+      next.alerted = await this.sendList(
+        formatListDown({
+          failures: next.failures,
+          code,
+          since: new Date(downSince),
+          timezone: this.timezone,
+          known,
+        }),
+      );
+    }
+    await this.writeListState(next);
+  }
+
+  /** Liste lue : la série se ferme. Un DM « rétablie » raté la garde ouverte, et repart ensuite. */
+  private async onListSuccess(): Promise<void> {
+    const previous = await this.readListState();
+    if (previous.failures === 0) return;
+    if (previous.alerted) {
+      const now = this.now();
+      const since = previous.downSince === undefined ? now : new Date(previous.downSince);
+      if (!(await this.sendList(formatListRecovered(now.getTime() - since.getTime())))) return;
+    }
+    await this.writeListState({ failures: 0, downSince: undefined, alerted: false });
+  }
+
+  private async sendList(text: string): Promise<boolean> {
+    try {
+      await this.messenger.send(text);
+      return true;
+    } catch (error) {
+      this.logger.error('échec du DM de la liste des sites', {
+        code: errorCode(error) ?? 'erreur',
+      });
+      return false;
+    }
+  }
+
+  private async readListState(): Promise<SiteState> {
+    if (this.listState !== undefined) return this.listState;
+    let stored: SiteState | undefined;
+    try {
+      stored = toSiteState(JSON.parse((await this.state.get(LIST_STATE_KEY)) ?? 'null'));
+    } catch {
+      this.logger.warn('état de la liste des sites illisible, repart de zéro');
+    }
+    this.listState = stored ?? { failures: 0, downSince: undefined, alerted: false };
+    return this.listState;
+  }
+
+  private async writeListState(next: SiteState): Promise<void> {
+    this.listState = next;
+    try {
+      await this.state.set(LIST_STATE_KEY, JSON.stringify(next));
+    } catch (error) {
+      this.logger.error("échec de l'écriture de l'état de la liste des sites", {
+        code: errorCode(error) ?? 'erreur',
+      });
+    }
   }
 
   private async lastKnown(): Promise<Site[]> {

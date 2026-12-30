@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   DependabotAlerts,
@@ -6,6 +9,7 @@ import {
   SEEN_ALERTS_KEY,
 } from '../../src/modules/DependabotAlerts.js';
 import { GitHubError } from '../../src/services/GitHubHttp.js';
+import { JsonFileStateStore } from '../../src/services/StateStore.js';
 import { FakeDependabotClient, fakeAlert } from '../doubles/FakeDependabotClient.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 import { FakeMessenger } from '../doubles/FakeMessenger.js';
@@ -90,6 +94,33 @@ describe('DependabotAlerts', () => {
     dependabot.alerts = [HIGH];
     await module.check();
     expect(messenger.sent).toHaveLength(1);
+  });
+
+  it('état impossible à écrire : pas de second DM au passage suivant, dans le même processus', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dependabot-test-'));
+    try {
+      // Le dossier d'état est un fichier : aucune écriture possible, même pour root.
+      const dir = join(root, 'fichier');
+      await writeFile(dir, '');
+      const state = new JsonFileStateStore({ dir, logger: new FakeLogger() });
+      const dependabot = new FakeDependabotClient();
+      const messenger = new FakeMessenger();
+      const module = new DependabotAlerts({
+        dependabot,
+        messenger,
+        state,
+        config: { cron: '0 9 * * *' },
+        logger: new FakeLogger(),
+      });
+      dependabot.alerts = [HIGH, CRITICAL];
+      await state.checkWritable();
+      await module.check();
+      await module.check();
+      expect(state.issue()).toBeDefined();
+      expect(messenger.sent).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('distingue le même numéro dans deux dépôts', async () => {

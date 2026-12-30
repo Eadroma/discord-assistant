@@ -74,13 +74,24 @@ export class DailyCounters {
 
   /** Ajoute `n` (entier ≥ 0) au compteur `key` du jour `day`. */
   public async increment(day: string, key: string, n = 1): Promise<void> {
+    await this.incrementAll(day, { [key]: n });
+  }
+
+  /**
+   * Ajoute plusieurs compteurs du jour `day` en une seule lecture et une seule écriture : tous ou
+   * aucun. Une entrée invalide refuse le tout.
+   */
+  public async incrementAll(day: string, added: Counts): Promise<void> {
     checkDay(day);
-    if (key === '') throw new RangeError('nom de compteur vide');
-    if (!Number.isSafeInteger(n) || n < 0) throw new RangeError('n doit être un entier ≥ 0');
-    if (n === 0) return;
+    for (const [key, n] of Object.entries(added)) {
+      if (key === '') throw new RangeError('nom de compteur vide');
+      if (!Number.isSafeInteger(n) || n < 0) throw new RangeError('n doit être un entier ≥ 0');
+    }
+    const entries = Object.entries(added).filter(([, n]) => n > 0);
+    if (entries.length === 0) return;
     await this.enqueue(async () => {
       const counts = { ...(await this.read(day)) };
-      counts[key] = (counts[key] ?? 0) + n;
+      for (const [key, n] of entries) counts[key] = (counts[key] ?? 0) + n;
       await this.state.set(dayKey(day), JSON.stringify(counts));
     });
   }

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { GatewayIntentBits, type Message } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig, type Config, type Env } from '../src/config.js';
@@ -23,6 +26,7 @@ import { ContactNotifier } from '../src/modules/ContactNotifier.js';
 import { GitHubRecap } from '../src/modules/GitHubRecap.js';
 import { PendingPrs } from '../src/modules/PendingPrs.js';
 import { DiscordChannelMessenger } from '../src/services/ChannelMessenger.js';
+import { JsonFileStateStore } from '../src/services/StateStore.js';
 import { UpstashUptimeStore } from '../src/services/UptimeStore.js';
 import { DailyCounters } from '../src/services/DailyCounters.js';
 import { RepoActivityRestClient } from '../src/services/RepoActivityClient.js';
@@ -303,9 +307,36 @@ describe('buildModules', () => {
     expect(modules.map((m) => m.name)).not.toContain('sites');
     await modules.at(-1)?.events?.ready?.();
     expect(messenger.sent).toHaveLength(1);
-    expect(messenger.sent[0]).toContain('`sites`');
-    expect(messenger.sent[0]).toContain('`STATUS_URL`');
+    expect(messenger.sent[0]).toContain('- `sites` : configuration invalide (`STATUS_URL`)');
+    expect(messenger.sent[0]).not.toContain('manque');
     expect(messenger.sent[0]).not.toContain('status.example');
+  });
+
+  it('STATE_DIR non inscriptible : l’état marche en mémoire et BotHealth le signale en DM', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'main-test-'));
+    try {
+      // Le dossier d'état est un fichier : aucune écriture possible, même pour root.
+      const dir = join(root, 'fichier');
+      await writeFile(dir, '');
+      const state = new JsonFileStateStore({ dir, logger: new FakeLogger() });
+      await state.checkWritable();
+      const messenger = new FakeMessenger();
+      const logger = new FakeLogger();
+      const modules = buildModules(configWith([]), {
+        messenger,
+        logger,
+        client: NO_CLIENT,
+        state,
+        disabledModules: () => [],
+      });
+      await modules.at(-1)?.events?.ready?.();
+      expect(messenger.sent).toEqual([expect.stringContaining('`STATE_DIR`')]);
+      expect(messenger.sent[0]).toContain(state.issue());
+      expect(messenger.sent[0]).not.toContain(root);
+      expect(logger.byLevel('warn').at(-1)?.context).toMatchObject({ state: state.issue() });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('BotHealth est toujours le dernier module', () => {

@@ -266,7 +266,8 @@ export function incidentsModule(
 }
 
 /**
- * Santé du bot : DM des modules désactivés (dont les alertes si leur salon n'est pas privé), et
+ * Santé du bot : DM des modules désactivés (dont les alertes si leur salon n'est pas privé) et de
+ * l'état gardé en mémoire (`stateIssue`), et
  * contrôle du jeton GitHub (expiration, 401) seulement si la section github existe. À enregistrer en dernier.
  */
 export function healthModule(
@@ -276,12 +277,14 @@ export function healthModule(
   state: StateStore,
   disabledModules: () => readonly DisabledModule[],
   alerts?: Pick<CiPrAlerts, 'channelIssue'>,
+  stateIssue?: () => string | undefined,
 ): BotHealth {
   const github = config.github;
   return new BotHealth({
     messenger,
     disabledModules,
     incomplete: config.incomplete,
+    stateIssue,
     alertsChannel: alerts && (() => alerts.channelIssue()),
     logger: logger.child('health'),
     token: github && {
@@ -315,7 +318,8 @@ export interface ModuleDeps {
   readonly messenger: OwnerMessenger & EmbedMessenger;
   readonly logger: Logger;
   readonly client: ChannelsClient;
-  readonly state: StateStore;
+  /** `issue()` : code de l'erreur si l'état n'est gardé qu'en mémoire ; absent = jamais signalé. */
+  readonly state: StateStore & { issue?(): string | undefined };
   readonly disabledModules: () => readonly DisabledModule[];
 }
 
@@ -344,7 +348,7 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   return [
     ...optional.filter((module): module is Module => module !== undefined),
     incidentsModule(config, messenger, logger, state),
-    healthModule(config, messenger, logger, state, disabledModules, alerts),
+    healthModule(config, messenger, logger, state, disabledModules, alerts, () => state.issue?.()),
   ];
 }
 
@@ -385,6 +389,8 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
 
   // Un seul StateStore : ses écritures passent l'une après l'autre, quel que soit le module.
   const state = new JsonFileStateStore({ dir: config.stateDir, logger: logger.child('state') });
+  // Avant les modules : si STATE_DIR n'est pas inscriptible, l'état reste en mémoire et BotHealth le dit.
+  await state.checkWritable();
   const messenger = new DiscordOwnerMessenger({ client, ownerUserId: config.ownerUserId });
   for (const module of buildModules(config, {
     messenger,

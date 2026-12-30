@@ -114,6 +114,25 @@ describe('DailyCounters', () => {
     expect(await counters.sum(['2026-12-20'], 'commits')).toEqual({ commits: 10 });
   });
 
+  it('incrementAll : une seule écriture pour tous les compteurs, ajoutés à l’existant', async () => {
+    const state = new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    await counters.increment('2026-12-20', 'a', 2);
+    await counters.incrementAll('2026-12-20', { a: 1, b: 3, zero: 0 });
+    expect(state.writes).toHaveLength(2);
+    expect(await counters.sum(['2026-12-20'], '')).toEqual({ a: 3, b: 3 });
+  });
+
+  it('incrementAll : rien à ajouter = aucune écriture ; une entrée invalide refuse tout', async () => {
+    const state = new InMemoryStateStore();
+    const counters = new DailyCounters(state);
+    await counters.incrementAll('2026-12-20', {});
+    await counters.incrementAll('2026-12-20', { a: 0 });
+    await expect(counters.incrementAll('2026-12-20', { a: 1, b: -1 })).rejects.toThrow(RangeError);
+    await expect(counters.incrementAll('2026-12-20', { a: 1, '': 1 })).rejects.toThrow(RangeError);
+    expect(state.writes).toEqual([]);
+  });
+
   it('sum attend les increment en cours', async () => {
     const { store } = slowStore();
     const counters = new DailyCounters(store);

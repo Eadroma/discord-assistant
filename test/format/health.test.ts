@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
-import { formatHealthReport, HEALTH_HEADER } from '../../src/format/health.js';
+import { formatHealthReport, HEALTH_HEADER, STATE_HEADER } from '../../src/format/health.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 
 describe('formatHealthReport', () => {
@@ -33,6 +33,16 @@ describe('formatHealthReport', () => {
     );
     expect(formatHealthReport(incomplete, [])).toBe(
       [`**${HEALTH_HEADER}**`, '- `sites` : configuration invalide (`STATUS_URL`)'].join('\n'),
+    );
+  });
+
+  it('état gardé en mémoire : paragraphe à part, seul ou après les modules', () => {
+    const alone = formatHealthReport([], [], undefined, 'EACCES');
+    expect(alone).toMatch(new RegExp(`^\\*\\*${STATE_HEADER}\\*\\*\\n.*STATE_DIR.*EACCES`));
+    expect(alone).not.toContain(HEALTH_HEADER);
+    const both = formatHealthReport([], [{ name: 'calendar', code: 'x' }], undefined, 'EACCES');
+    expect(both).toBe(
+      `**${HEALTH_HEADER}**\n- \`calendar\` : échec du démarrage (\`x\`)\n\n${alone ?? ''}`,
     );
   });
 
