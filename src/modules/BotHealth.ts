@@ -5,6 +5,7 @@ import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
 import { formatHealthReport, formatTokenExpiration } from '../format/health.js';
 import { GitHubError } from '../services/GitHubHttp.js';
 import type { TokenExpirationSource } from '../services/GitHubTokenClient.js';
+import type { ChannelIssue } from '../services/ChannelMessenger.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { StateStore } from '../services/StateStore.js';
 
@@ -58,14 +59,19 @@ export interface BotHealthDeps {
   readonly disabledModules: () => readonly DisabledModule[];
   /** Sections de config incomplètes (`config.incomplete`). */
   readonly incomplete: readonly IncompleteSection[];
+  /**
+   * Résultat du contrôle du salon d'alertes, attendu avant le DM (en pratique
+   * `() => alerts.channelIssue()`). Absent si les alertes ne sont pas configurées.
+   */
+  readonly alertsChannel?: (() => Promise<ChannelIssue | undefined>) | undefined;
   readonly logger: Logger;
   readonly token?: TokenCheckDeps | undefined;
 }
 
 /**
- * À la connexion (`ready`), envoie un seul DM qui liste les modules désactivés (config incomplète
- * ou `start()` en échec). Rien si la liste est vide. Une seule fois par démarrage, même si
- * `clientReady` revient. À enregistrer en dernier : tous les `start()` sont alors passés.
+ * À la connexion (`ready`), envoie un seul DM qui liste les modules désactivés (config incomplète,
+ * `start()` en échec, ou salon d'alertes public ou illisible). Rien si la liste est vide. Une seule
+ * fois par démarrage, même si `clientReady` revient. À enregistrer en dernier : tous les `start()` sont alors passés.
  */
 export class BotHealth implements Module {
   public readonly name = 'bot-health';
@@ -74,6 +80,7 @@ export class BotHealth implements Module {
   private readonly messenger: OwnerMessenger;
   private readonly disabledModules: () => readonly DisabledModule[];
   private readonly incomplete: readonly IncompleteSection[];
+  private readonly alertsChannel: BotHealthDeps['alertsChannel'];
   private readonly logger: Logger;
   private readonly token: TokenCheckDeps | undefined;
   private reported = false;
@@ -84,6 +91,7 @@ export class BotHealth implements Module {
     this.messenger = deps.messenger;
     this.disabledModules = deps.disabledModules;
     this.incomplete = deps.incomplete;
+    this.alertsChannel = deps.alertsChannel;
     this.logger = deps.logger;
     this.events = { ready: () => this.report() };
     this.token = deps.token;
@@ -161,12 +169,14 @@ export class BotHealth implements Module {
     if (this.reported) return;
     this.reported = true;
     const disabled = this.disabledModules();
-    const text = formatHealthReport(this.incomplete, disabled);
+    const channelIssue = await this.alertsChannel?.();
+    const text = formatHealthReport(this.incomplete, disabled, channelIssue);
     if (text === undefined) return;
     await this.messenger.send(text);
     this.logger.warn('DM des modules désactivés envoyé', {
       incomplete: this.incomplete.map((s) => s.module).join(','),
       failed: disabled.map((m) => m.name).join(','),
+      ...(channelIssue && { alertsChannel: channelIssue }),
     });
   }
 }

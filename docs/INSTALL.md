@@ -61,7 +61,13 @@ Les alertes citent des noms de dépôts, des titres de PR et des messages de com
 3. Ajoute le rôle du bot, coche verte sur **Voir le salon** et **Envoyer des messages**. Rien d'autre.
 4. Vérifie avec **Voir le serveur en tant que rôle** sur `@everyone` : le salon ne doit pas apparaître.
 
-Le bot ne vérifie pas au démarrage que le salon est privé : c'est à toi de le faire. Sans **Voir le salon** ou **Envoyer des messages** sur ce salon, les alertes ne partent pas (elles restent à envoyer et repartent quand le droit est rendu), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
+Le bot vérifie à chaque démarrage que `@everyone` ne voit pas le salon (permissions de base du serveur, puis permissions du salon). Sinon, les alertes restent inactives et le DM de santé l'indique :
+- `salon d'alertes public` : `@everyone` peut voir le salon. Refais le point 2.
+- `permissions du salon d'alertes illisibles` : salon introuvable, erreur de Discord, ou le bot n'a pas **Voir le salon**. Dans le doute, le bot n'écrit rien. Vérifie l'id et le point 3.
+
+Corrige, puis redémarre le service : le contrôle n'est fait qu'au démarrage. Il ne porte que sur `@everyone` : un autre rôle ou un membre ajouté au salon, ou un salon rendu public pendant que le bot tourne, n'est pas détecté. Refais donc le point 4 après chaque changement de permissions.
+
+Sans **Envoyer des messages** sur ce salon, ou si **Voir le salon** est retiré après le démarrage, les alertes ne partent pas (elles restent à envoyer et repartent quand le droit est rendu), et le journal indique une fois `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"`. Un `ALERTS_CHANNEL_ID` qui n'est pas un id Discord arrête le bot au démarrage.
 
 ---
 
@@ -403,6 +409,8 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | `/pr` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
 | `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
 | Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
+| DM de santé : `ci-pr-alerts` : salon d'alertes public | `@everyone` peut voir le salon : rends-le privé, puis redémarre le service (étape 1.4) |
+| DM de santé : `ci-pr-alerts` : permissions du salon d'alertes illisibles | mauvais `ALERTS_CHANNEL_ID`, bot sans **Voir le salon**, ou erreur de Discord au démarrage : corrige, puis redémarre le service (étape 1.4) |
 | DM de santé : `alerts` : configuration incomplète, manque `GITHUB_TOKEN` | les alertes demandent aussi `GITHUB_USERNAME` et `GITHUB_TOKEN` (étape 3) |
 | `ConfigError [ALERTS_REPOS]` au démarrage | `ALERTS_REPOS` vide, plus de 10 dépôts, ou un élément qui n'est pas `propriétaire/nom` |
 | `ConfigError [AGENT_PR_MARKER]` au démarrage | `AGENT_PR_MARKER` de 1 à 7 caractères : allonge-le, ou retire la ligne pour garder la valeur par défaut |
