@@ -35,6 +35,7 @@ describe('loadConfig', () => {
       github: undefined,
       calendar: undefined,
       sites: undefined,
+      uptime: undefined,
       alerts: undefined,
       incidents: { cron: '*/15 * * * *' },
       weekly: { cron: '0 20 * * 0' },
@@ -379,6 +380,64 @@ describe('loadConfig : AGENTS_REPORT_CRON et AGENT_PR_MARKER', () => {
   });
 });
 
+describe('loadConfig : section uptime (Upstash)', () => {
+  const UPTIME = {
+    UPSTASH_REDIS_REST_URL: ' https://base-factice.upstash.invalid ',
+    UPSTASH_REDIS_REST_TOKEN: ' jeton-upstash-factice ',
+  };
+  const SITES = { STATUS_URL: 'https://status.example.invalid/api/status' };
+
+  it('les deux variables : url et jeton (espaces retirés), sans rien journaliser d’eux', () => {
+    const { config, logger } = load({ ...BASE, ...SITES, ...UPTIME });
+    expect(config.uptime).toEqual({
+      url: 'https://base-factice.upstash.invalid',
+      token: 'jeton-upstash-factice',
+    });
+    expect(JSON.stringify(logger.entries)).not.toMatch(/jeton-upstash|upstash\.invalid/);
+  });
+
+  it('absentes : rien n’est écrit, section désactivée sans avertissement', () => {
+    const { config, logger } = load({ ...BASE, ...SITES });
+    expect(config.uptime).toBeUndefined();
+    expect(config.incomplete).toEqual([]);
+    expect(logger.byLevel('warn')).toEqual([]);
+  });
+
+  it.each(['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'])(
+    'seulement l’une des deux (il manque %s) : section incomplète, rien n’est écrit',
+    (missing) => {
+      const { config } = load({ ...BASE, ...SITES, ...UPTIME, [missing]: '' });
+      expect(config.uptime).toBeUndefined();
+      expect(config.incomplete).toEqual([{ module: 'uptime', missing: [missing] }]);
+    },
+  );
+
+  it.each([
+    'http://base-factice.upstash.invalid',
+    'https://utilisateur:motdepasse@base-factice.upstash.invalid',
+    'https://base-factice.upstash.invalid:8443',
+    'https://base-factice.upstash.invalid/?token=jeton-dans-url',
+    'pas une url',
+  ])('URL invalide (%s) : section incomplète, sans l’URL ni le jeton au journal', (url) => {
+    const { config, logger } = load({ ...BASE, ...SITES, ...UPTIME, UPSTASH_REDIS_REST_URL: url });
+    expect(config.uptime).toBeUndefined();
+    expect(config.incomplete).toEqual([{ module: 'uptime', missing: ['UPSTASH_REDIS_REST_URL'] }]);
+    expect(logger.byLevel('warn').map((e) => e.context)).toEqual([
+      { module: 'uptime', invalid: 'UPSTASH_REDIS_REST_URL' },
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toMatch(/motdepasse|jeton|upstash\.invalid/);
+  });
+
+  it('sans STATUS_URL : rien à écrire, une ligne info seulement', () => {
+    const { config, logger } = load({ ...BASE, ...UPTIME });
+    expect(config.uptime).toBeDefined();
+    expect(config.incomplete).toEqual([]);
+    expect(logger.byLevel('info').map((e) => e.message)).toContain(
+      'historique Upstash inutilisé sans STATUS_URL',
+    );
+  });
+});
+
 describe('loadConfig : section alerts', () => {
   const GITHUB = { GITHUB_USERNAME: 'fake-user', GITHUB_TOKEN: 'fake-github-token' };
   const ALERTS = {
@@ -494,6 +553,10 @@ const ALL_SECTIONS = {
   sites: { STATUS_URL: 'https://status.example.invalid/api/status' },
   alerts: { ALERTS_CHANNEL_ID: '600000000000000006', ALERTS_REPOS: 'octo-user/demo-a' },
   guild: { DISCORD_GUILD_ID: '400000000000000004' },
+  uptime: {
+    UPSTASH_REDIS_REST_URL: 'https://base-factice.upstash.invalid',
+    UPSTASH_REDIS_REST_TOKEN: 'jeton-upstash-factice',
+  },
 } as const;
 type AnySection = keyof typeof ALL_SECTIONS;
 const NAMES = Object.keys(ALL_SECTIONS) as AnySection[];
@@ -513,6 +576,7 @@ describe('loadConfig : chaque combinaison de sections', () => {
     expect(config.sites !== undefined).toBe(has('sites'));
     expect(config.alerts !== undefined).toBe(has('alerts') && has('github'));
     expect(config.guildId !== undefined).toBe(has('guild'));
+    expect(config.uptime !== undefined).toBe(has('uptime'));
     // Seule incomplétude possible ici : des alertes sans github.
     expect(config.incomplete).toEqual(
       has('alerts') && !has('github')

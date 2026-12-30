@@ -31,6 +31,7 @@ import { RepoActivityRestClient } from './services/RepoActivityClient.js';
 import { CronScheduler } from './services/Scheduler.js';
 import { JsonFileStateStore, type StateStore } from './services/StateStore.js';
 import { HttpSiteProber, HttpStatusClient } from './services/StatusClient.js';
+import { UpstashUptimeStore } from './services/UptimeStore.js';
 import { HttpStatusPageClient } from './services/StatusPageClient.js';
 
 /**
@@ -116,9 +117,12 @@ export function calendarModule(
   });
 }
 
-/** Surveillance des sites si `STATUS_URL` est valide, sinon `undefined` (module non enregistré). */
+/**
+ * Surveillance des sites si `STATUS_URL` est valide, sinon `undefined` (module non enregistré).
+ * Avec la section uptime, chaque passage écrit aussi l'historique Upstash lu par eadroma-dev.
+ */
 export function sitesModule(
-  config: Pick<Config, 'sites' | 'timezone'>,
+  config: Pick<Config, 'sites' | 'uptime' | 'timezone'>,
   messenger: OwnerMessenger,
   logger: Logger,
   state: StateStore,
@@ -127,6 +131,7 @@ export function sitesModule(
   if (!config.sites) return undefined;
   return new SiteMonitor({
     counters,
+    uptime: config.uptime && new UpstashUptimeStore(config.uptime),
     status: new HttpStatusClient({ url: config.sites.url }),
     prober: new HttpSiteProber(),
     messenger,
