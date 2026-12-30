@@ -583,19 +583,25 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     expect(value(recap([{ ...push, commits }], undefined, []), 'octo/a')).toBe(line);
   });
 
-  it('titre : « depuis le dernier récap » quand la fenêtre dépasse 24 h', () => {
+  describe('titre selon la fenêtre des PR', () => {
     const title = (ms: number): string =>
       recap([push], undefined, [], new Date(at.getTime() - ms), at).embed.title;
     const hour = 60 * 60_000;
-    // Un récap par soir : quelques millisecondes d'écart ne changent pas le titre.
-    for (const ms of [24 * hour - 10 * 60_000, 24 * hour, 24 * hour + 200]) {
-      expect(title(ms)).toBe('Récap GitHub des dernières 24 h');
-    }
-    for (const ms of [25 * hour, 48 * hour]) {
-      expect(title(ms)).toBe('Récap GitHub depuis le dernier récap');
-    }
-    // PR illisibles : seuls les événements des 24 h sont montrés.
-    expect(recap([push]).embed.title).toBe('Récap GitHub des dernières 24 h');
+
+    it('un soir ordinaire, ou PR illisibles : « des dernières 24 h »', () => {
+      for (const ms of [24 * hour - 10 * 60_000, 24 * hour, 24 * hour + 200]) {
+        expect(title(ms)).toBe('Récap GitHub des dernières 24 h');
+      }
+      expect(recap([push]).embed.title).toBe('Récap GitHub des dernières 24 h');
+    });
+
+    it('25 h (passage à l’heure d’hiver, récap en retard) : « des dernières 24 h »', () => {
+      expect(title(25 * hour)).toBe('Récap GitHub des dernières 24 h');
+    });
+
+    it('48 h (un récap manqué) : « depuis le dernier récap »', () => {
+      expect(title(48 * hour)).toBe('Récap GitHub depuis le dernier récap');
+    });
   });
 
   it('une PR n’apparaît qu’une fois, même si les deux fenêtres diffèrent', () => {

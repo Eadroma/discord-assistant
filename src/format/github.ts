@@ -16,8 +16,11 @@ export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24
 const TITLE = 'Récap GitHub des dernières 24 h';
 /** Titre quand les PR couvrent plus d'un jour : un récap a été manqué. */
 const TITLE_SINCE_LAST = 'Récap GitHub depuis le dernier récap';
-/** 24 h, plus une marge : d'un soir à l'autre, le récap ne part pas à la milliseconde près. */
-const ONE_DAY_MS = (24 * 60 + 5) * 60 * 1000;
+/**
+ * Au-delà, un récap a été manqué (48 h au moins). En deçà, c'est un soir ordinaire, même en retard ou
+ * la nuit du passage à l'heure d'hiver (25 h).
+ */
+const MISSED_RECAP_MS = 36 * 60 * 60 * 1000;
 const MESSAGES_SHOWN = 3;
 /** Titres de PR et d'issues (ils portent le lien). */
 const MAX_TEXT = 120;
@@ -104,7 +107,7 @@ export function formatGitHubRecapEmbed(
     ...(starsForks.length > 0 ? [field(STARS_FORKS, starsForks)] : []),
   ];
   const title =
-    merged !== undefined && merged.until.getTime() - merged.since.getTime() > ONE_DAY_MS
+    merged !== undefined && merged.until.getTime() - merged.since.getTime() > MISSED_RECAP_MS
       ? TITLE_SINCE_LAST
       : TITLE;
   const fields = fitFields(title, head, repoFields, tail);

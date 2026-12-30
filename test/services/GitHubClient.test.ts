@@ -383,6 +383,25 @@ describe('GitHubRestClient', () => {
       }
     });
 
+    it('SHA lu dans une PR ouverte et une PR fusionnée, absent de leurs listes : la fusionnée', async () => {
+      const open = { number: 2, state: 'open', merged_at: null };
+      const merged = { number: 3, state: 'closed', merged_at: MERGED_AT };
+      for (const prs of [
+        [open, merged],
+        [merged, open],
+      ]) {
+        // Listes sans le SHA 5 : seule la réponse de `commits/{sha}/pulls` donne sa place.
+        const { github } = pushes(
+          [[5]],
+          () => json(prs),
+          () => shas([]),
+        );
+        expect((await github.listEventsSince(SINCE))[0]).toMatchObject({
+          commits: { pullRequests: { outside: [], outsideCount: 0, open: [] } },
+        });
+      }
+    });
+
     it('PR ouverte lue avant la PR fusionnée qui partage ses commits : la fusionnée l’emporte', async () => {
       // La PR 2 (ouverte) part de la branche de la PR 3, fusionnée en un seul commit (9).
       const { github } = pushes(
