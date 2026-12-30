@@ -88,7 +88,7 @@ function shortDate(instant: number, tz: string): string {
   return `${parts.day}/${parts.month}`;
 }
 
-function longDate(date: string): string {
+export function longDate(date: string): string {
   const [y, m, d] = parseDate(date);
   return new Intl.DateTimeFormat('fr-FR', {
     timeZone: 'UTC',

@@ -3,7 +3,7 @@
 [![CI](https://github.com/Eadroma/discord-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/Eadroma/discord-assistant/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A small personal Discord bot that sends its owner direct messages: contact-form messages as they arrive, an evening recap of their GitHub activity, the day's Google Calendar events every morning, new Dependabot alerts, website outages, incidents on GitHub, Discord and Vercel, and weekly reports. It can also post CI and pull-request alerts to a private channel, and answers one owner-only slash command, `/pr`.
+A small personal Discord bot that sends its owner direct messages: contact-form messages as they arrive, an evening recap of their GitHub activity, the day's Google Calendar events every morning, new Dependabot alerts, website outages, incidents on GitHub, Discord and Vercel, and weekly reports. It can also post CI and pull-request alerts to a private channel, and answers two owner-only slash commands, `/pr` and `/today`.
 
 It is a single-user bot: anyone can run their own copy with their own configuration. Each feature is optional and turns itself off when its variables are empty.
 
@@ -19,6 +19,7 @@ It is a single-user bot: anyone can run their own copy with their own configurat
 - **`/pr`.** A slash command, reserved to the owner, that lists the open pull requests of the owner's repositories with their CI, reviews and age. The reply is ephemeral: only the owner sees it.
 - **Agents' weekly pull requests.** Every Monday at 09:00 (configurable), one DM about the previous week's pull requests signed by a coding agent (recognized by a text in their description, `AGENT_PR_MARKER`): merged, closed, fixed after opening, median time to merge, per repository.
 - **Bot health.** At startup, one DM listing the features that are turned off because of incomplete or invalid settings, or because they failed to start. With the GitHub features, a daily check of the token's expiry date: a DM 7 days before, the day before, once it has expired, and once if GitHub rejects the token (401).
+- **Daily briefing and `/today`.** At 09:00 in `TZ`, the owner gets a DM with open PR and draft counts, successful site checks vs total checks since midnight, contacts received since midnight and today's ongoing and upcoming events. Only configured sources appear. At least one is required. Long agendas are shortened and failed sections are marked unavailable. The separate morning agenda stays enabled. Use `/today` for a fresh, ephemeral briefing without another DM.
 - **Morning agenda.** Every day at 07:30 (configurable), the events of the day from a Google Calendar shared read-only with a service account: all-day events first, then timed ones with their place.
 
 The messages the bot sends, and its logs, are written in French. An example morning DM (made-up data):
@@ -46,6 +47,7 @@ flowchart TD
     Bot --> SM[SiteMonitor]
     Bot --> SI[ServiceIncidents]
     Bot --> CI[CiPrAlerts]
+    Bot --> DB["DailyBriefing (/today)"]
     Bot --> PP["PendingPrs (/pr)"]
     Bot --> AW[AgentsWeeklyReport]
     Bot --> WR[WeeklyReport]
@@ -90,7 +92,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 |---|---|---|---|
 | `DISCORD_TOKEN` | always | | Bot token (Discord developer portal, Bot tab). **Secret.** |
 | `OWNER_USER_ID` | always | | Your Discord user id (17 to 20 digits): the DM recipient, and the only user allowed to run slash commands. |
-| `DISCORD_GUILD_ID` | `/pr` | | Id (17 to 20 digits) of the server where slash commands are registered. Required as soon as a feature has a command: without it, `/pr` is not registered. The bot must be invited with the `applications.commands` scope. |
+| `DISCORD_GUILD_ID` | `/pr`, `/today` | | Id (17 to 20 digits) of the server where slash commands are registered. Required as soon as a feature has a command: without it, only scheduled and event-driven features run. The bot must be invited with the `applications.commands` scope. |
 | `TZ` | — | `Europe/Paris` | Time zone of the scheduled recaps. |
 | `STATE_DIR` | — | `./state` | Folder of the bot's state file (`state.json`): the id of the last contact message handled, the Dependabot alerts and incidents already reported (as `owner/repo#number` and status-page ids), the sites' up/down state, the token-expiry reminders already sent, the CI runs and pull-request heads already alerted, and the daily counters of the weekly report (numbers, repository names and site ids, kept 14 days). Each module uses its own key prefix. Never any message content. If the folder is not writable, the state is kept in memory until the bot stops, and the startup health DM says so. |
 | `CONTACT_CHANNEL_ID` | contact relay | | Id of the channel the contact form posts to. |
@@ -107,6 +109,7 @@ All settings are environment variables. [`.env.example`](.env.example) lists the
 | `ALERTS_POLL_CRON` | — | `* * * * *` | How often GitHub is polled for the alerts (cron, in `TZ`). |
 | `GOOGLE_CALENDAR_ID` | agenda | | Id of the calendar shared with the service account. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | agenda | | Path to the service account's JSON key file. **Secret.** |
+| `BRIEFING_CRON` | — | `0 9 * * *` | Daily briefing schedule in `TZ`. |
 | `AGENDA_CRON` | — | `30 7 * * *` | When the agenda is sent (cron, in `TZ`). |
 | `STATUS_URL` | website monitoring | | Your website's status route, in https, without credentials or port. For the author's site: exactly `https://eadroma.dev/api/status`. The bot follows no redirect: with a URL that redirects (`www.` answers 307), the site list is never read and nothing is monitored (the log shows code 307). |
 | `SITES_CRON` | — | `*/5 * * * *` | How often the sites are checked (cron, in `TZ`). |

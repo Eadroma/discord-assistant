@@ -35,11 +35,11 @@ Les modules sont facultatifs : un module dont les variables sont vides est désa
 
 ### 1.2 Inviter le bot
 1. Onglet **OAuth2**, section **OAuth2 URL Generator** :
-   - **Scopes** : coche `bot`, et `applications.commands` si tu veux la commande `/pr`. Rien d'autre.
+   - **Scopes** : coche `bot`, et `applications.commands` si tu veux les commandes `/pr` et `/today`. Rien d'autre.
    - **Bot Permissions** : coche **View Channels** et **Read Message History**, rien d'autre. Pas Send Messages au niveau du serveur : le bot écrit en message privé, et seulement dans le salon d'alertes s'il est configuré (droit donné sur ce seul salon, étape 1.4).
 2. Ouvre l'URL générée, choisis le serveur où arrivent les messages du formulaire de contact, valide.
 
-Si le bot a été invité sans `applications.commands` et que tu veux `/pr`, rouvre une URL générée avec les deux scopes : l'invitation se met à jour, sans retirer le bot.
+Si le bot a été invité sans `applications.commands` et que tu veux `/pr` ou `/today`, rouvre une URL générée avec les deux scopes : l'invitation se met à jour, sans retirer le bot.
 
 Le bot ne peut t'écrire en privé que s'il partage un serveur avec toi, et si tu acceptes les messages privés des membres de ce serveur (clic droit sur le serveur, **Paramètres de confidentialité**, **Messages privés**).
 
@@ -87,7 +87,7 @@ Sans **Envoyer des messages** sur ce salon, ou si **Voir le salon** est retiré 
    L'id est le nombre juste après `/webhooks/` (ici `100000000000000003`). C'est `CONTACT_WEBHOOK_ID`. Ce qui suit est le **jeton du webhook** : quiconque l'a peut poster dans ton salon. Ne colle jamais l'URL entière ailleurs que dans un éditeur local, garde seulement l'id, puis vide le presse-papiers.
 
    Le bot ne relaie que les messages de ce webhook : ce qu'un autre membre ou un autre webhook écrit dans le salon n'est pas transféré.
-5. Le serveur (pour `/pr`) : clic droit sur l'icône du serveur, **Copier l'identifiant du serveur**. C'est `DISCORD_GUILD_ID`. Sans lui, `/pr` n'est pas enregistrée ; le reste fonctionne.
+5. Le serveur (pour `/pr` et `/today`) : clic droit sur l'icône du serveur, **Copier l'identifiant du serveur**. C'est `DISCORD_GUILD_ID`. Sans lui, `/pr` et `/today` ne sont pas enregistrées ; le reste fonctionne, briefing en DM compris.
 6. Le salon d'alertes (étape 1.4) : clic droit sur le salon, **Copier l'identifiant du salon**. C'est `ALERTS_CHANNEL_ID`.
 
 ---
@@ -173,6 +173,7 @@ Tous les trois utilisent le jeton GitHub de l'étape 3.
 - **Alertes CI et PR** : `ALERTS_CHANNEL_ID` (salon privé de l'étape 1.4) et `ALERTS_REPOS`, 1 à 10 dépôts `propriétaire/nom` séparés par des virgules (espaces, virgule finale et doublons ignorés). Chaque minute (`ALERTS_POLL_CRON`), le bot écrit dans le salon « CI en échec sur `main` » une fois par run en échec, et « CI verte · aucun changement demandé sur GitHub » une fois par nouvelle tête de PR qui remplit ces deux conditions. Le premier passage prend l'existant comme base, sans alerte.
 - **`/pr`** : `DISCORD_GUILD_ID` (étape 2) et le scope `applications.commands` (étape 1.2). La commande liste tes PR ouvertes avec CI, relectures et ancienneté. Seul `OWNER_USER_ID` peut la lancer ; la réponse est éphémère (toi seul la vois).
 - **Bilan des PR des agents** : chaque lundi à 9 h (`AGENTS_REPORT_CRON`), un DM sur les PR de la semaine précédente signées par un agent, reconnues au texte `AGENT_PR_MARKER` dans leur description (par défaut, la ligne d'attribution « Generated with [Claude Code] »). Vide, elle vaut la valeur par défaut ; une valeur posée de moins de 8 caractères arrête le bot au démarrage. N'importe qui peut recopier ce texte dans une PR publique : cela ne fausse que le bilan.
+- **Briefing du matin et `/today`** : chaque jour à 9 h (`BRIEFING_CRON`, dans `TZ`), un DM avec le nombre de PR ouvertes et de brouillons, les contrôles de sites réussis depuis minuit, le nombre de messages de contact reçus depuis minuit (jamais leur contenu) et les événements du jour en cours ou à venir. Seules les sources configurées apparaissent ; une source en erreur affiche « données indisponibles » sans bloquer les autres. Il s'active dès que l'agenda, les modules GitHub, les sites ou le contact sont configurés, et ne remplace pas l'agenda de 7 h 30 ni le récap du soir. Avec `DISCORD_GUILD_ID`, `/today` donne le même briefing à jour, en éphémère, sans DM ; seul `OWNER_USER_ID` peut la lancer.
 
 ---
 
@@ -283,7 +284,7 @@ Contenu (une variable par ligne, `NOM=valeur`, sans `export` ni espaces autour d
 DISCORD_TOKEN=remplacer-par-le-jeton-du-bot
 OWNER_USER_ID=100000000000000001
 
-# Commande /pr (vide = pas de commande)
+# Commandes /pr et /today (vide = pas de commande)
 DISCORD_GUILD_ID=100000000000000004
 
 # Général
@@ -324,6 +325,8 @@ UPSTASH_REDIS_REST_TOKEN=remplacer-par-le-jeton-upstash
 
 # Bilan de la semaine (actif avec le module contact, les modules GitHub ou les sites)
 WEEKLY_CRON=0 20 * * 0
+# Briefing du matin en DM (actif avec l'agenda, les modules GitHub, les sites ou le contact)
+BRIEFING_CRON=0 9 * * *
 
 # Incidents GitHub, Discord et Vercel (toujours actif)
 INCIDENTS_CRON=*/15 * * * *
@@ -408,7 +411,7 @@ Après une modification de `/etc/discord-assistant/env` : `sudo systemctl restar
 | DM de santé : `sites` : configuration invalide (`STATUS_URL`) | `STATUS_URL` invalide (pas https, identifiants ou port) (étape 4 bis) |
 | Journal : `historique de disponibilité non enregistré` avec `code="401"` | jeton Upstash refusé : jeton read-only, ou jeton réinitialisé (étape 4 bis) |
 | DM « Liste des sites illisible » avec le code `307` | `STATUS_URL` pointe sur `www.` ou sur une URL qui redirige : la liste des sites n'est jamais lue (étape 4 bis) |
-| `/pr` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
+| `/pr` ou `/today` n'apparaît pas dans Discord | `DISCORD_GUILD_ID` vide ou d'un autre serveur, ou bot invité sans le scope `applications.commands` (étapes 1.2 et 2) ; le journal indique `pending-prs` désactivé si l'id manque |
 | `/pr` répond « Commande réservée » | la commande a été lancée par un autre compte que `OWNER_USER_ID` |
 | Journal : `échec de l'envoi dans le salon d'alertes` avec `code="salon-invalide"` | salon d'alertes introuvable, ou le bot n'y a pas **Voir le salon** et **Envoyer des messages** (étape 1.4) |
 | DM de santé : `ci-pr-alerts` : salon d'alertes public | `@everyone` peut voir le salon : rends-le privé, puis redémarre le service (étape 1.4) |

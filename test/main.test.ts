@@ -252,6 +252,9 @@ describe('buildModules', () => {
         ...(has('github') && has('guild') ? ['pending-prs'] : []),
         ...(has('github') ? ['agents-weekly-report'] : []),
         ...(has('github') || has('contact') || has('sites') ? ['weekly-report'] : []),
+        ...(has('github') || has('calendar') || has('sites') || has('contact')
+          ? ['daily-briefing']
+          : []),
         'service-incidents',
         'bot-health',
       ]);
@@ -383,6 +386,7 @@ describe('buildModules : STATUS_URL seul, sans github', () => {
     expect(modules.map((m) => m.name)).toEqual([
       'sites',
       'weekly-report',
+      'daily-briefing',
       'service-incidents',
       'bot-health',
     ]);
@@ -597,5 +601,18 @@ describe('buildModules : historique Upstash (#40)', () => {
       'service-incidents',
       'bot-health',
     ]);
+  });
+});
+
+describe('buildModules : briefing', () => {
+  it('planifie le DM à 9 h sans serveur et expose /today sans dépendre de GitHub', () => {
+    const daily = modulesFor(configWith(['calendar'])).find((m) => m.name === 'daily-briefing');
+    expect(daily?.tasks?.map((t) => t.cron)).toEqual(['0 9 * * *']);
+    expect(daily?.commands).toEqual([]);
+    const custom = modulesFor(
+      configWith(['contact', 'guild'], { BRIEFING_CRON: '30 8 * * *' }),
+    ).find((m) => m.name === 'daily-briefing');
+    expect(custom?.tasks?.map((t) => t.cron)).toEqual(['30 8 * * *']);
+    expect(custom?.commands?.map((c) => c.data.name)).toEqual(['today']);
   });
 });
