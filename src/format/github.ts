@@ -92,7 +92,9 @@ function embedLength(fields: readonly EmbedField[]): number {
 /** Un champ : nom coupé à 256, lignes gardées tant qu'elles tiennent dans 1024, puis « … et N autres ». */
 function field(name: string, lines: readonly string[]): EmbedField {
   const shortName =
-    name.length > EMBED_LIMITS.fieldName ? `${name.slice(0, EMBED_LIMITS.fieldName - 1)}…` : name;
+    name.length > EMBED_LIMITS.fieldName
+      ? `${name.slice(0, EMBED_LIMITS.fieldName - 1).replace(/\\$/, '')}…`
+      : name;
   return { name: shortName, value: fitLines(lines, EMBED_LIMITS.fieldValue) };
 }
 
