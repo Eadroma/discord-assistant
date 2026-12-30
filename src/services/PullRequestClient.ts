@@ -41,6 +41,8 @@ export interface ClosedPullRequest {
   readonly number: number;
   readonly title: string;
   readonly url: string;
+  /** Login GitHub de l'auteur (`dependabot[bot]` pour Dependabot) ; `undefined` s'il manque. */
+  readonly author: string | undefined;
   readonly merged: boolean;
   readonly createdAt: Date;
   readonly closedAt: Date;
@@ -195,6 +197,7 @@ export class GitHubPullRequestClient implements PullRequestClient {
           number: base.number,
           title: base.title,
           url: base.url,
+          author: isRecord(item.user) ? str(item.user, 'login') : undefined,
           merged: mergedAt !== undefined,
           createdAt: base.createdAt,
           closedAt,

@@ -9,7 +9,7 @@ import type {
 import type { EmbedField, OwnerEmbed } from '../services/OwnerMessenger.js';
 import type { ClosedPullRequest } from '../services/PullRequestClient.js';
 import type { OthersActivity, OthersIssue } from '../services/RepoActivityClient.js';
-import { extractChangelog, isNoVisibleChange } from './changelog.js';
+import { DEPENDABOT, extractChangelog, isNoVisibleChange } from './changelog.js';
 import { escapeMarkdown } from './markdown.js';
 
 export const NO_GITHUB_ACTIVITY = 'Aucune activité GitHub sur les dernières 24 h.';
@@ -47,7 +47,7 @@ export interface RecapMessage {
 /** PR fusionnée du jour ; `title` et `body` sont des textes de tiers. */
 export type MergedPullRequest = Pick<
   ClosedPullRequest,
-  'repo' | 'number' | 'title' | 'url' | 'body'
+  'repo' | 'number' | 'title' | 'url' | 'author' | 'body'
 >;
 
 /** PR fusionnées depuis le dernier récap, de la plus ancienne à la plus récente. */
@@ -235,7 +235,7 @@ interface RepoChangelog {
   readonly lines: string[];
   /** Toutes ses PR, y compris celles sans changement visible. */
   readonly numbers: Set<number>;
-  /** PR « Aucun changement visible ». */
+  /** PR « Aucun changement visible », et toutes celles de Dependabot. */
   readonly quiet: Set<number>;
 }
 
@@ -245,8 +245,9 @@ function changelogsByRepo(merged: readonly MergedPullRequest[]): Map<string, Rep
     const repo = byRepo.get(pr.repo) ?? { lines: [], numbers: new Set(), quiet: new Set() };
     byRepo.set(pr.repo, repo);
     repo.numbers.add(pr.number);
-    const changelog = extractChangelog(pr.body);
-    if (changelog !== undefined && isNoVisibleChange(changelog)) {
+    // Dependabot : jamais sa description, qui cite les notes de version de la dépendance.
+    const changelog = pr.author === DEPENDABOT ? undefined : extractChangelog(pr.body);
+    if (pr.author === DEPENDABOT || (changelog !== undefined && isNoVisibleChange(changelog))) {
       repo.quiet.add(pr.number);
       continue;
     }

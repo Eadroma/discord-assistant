@@ -420,6 +420,7 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
       number,
       title: `Titre ${String(number)}`,
       url: `https://github.com/${repo}/pull/${String(number)}`,
+      author: 'octo',
       body,
       ...fields,
     };
@@ -513,6 +514,31 @@ describe('formatGitHubRecapEmbed : changelogs des PR fusionnées', () => {
     );
     expect(message.content).toBe(
       'Récap GitHub : 2 commits, 4 PR fusionnées, dont 2 sans changement visible, sur 1 dépôt',
+    );
+  });
+
+  it.each([
+    ['sans section', 'Bumps exemple from 1.0.0 to 1.0.1.'],
+    ['notes de version citées', changelog('Notes de la dépendance.')],
+  ])('PR de Dependabot, %s : comptée sans changement visible', (_name, body) => {
+    const merged = [pr(1, changelog('Une.')), pr(2, body, { author: 'dependabot[bot]' })];
+    const message = recap([push], undefined, merged);
+    expect(value(message, 'octo/a')).toBe(
+      [
+        '- Une. ([\\#1](https://github.com/octo/a/pull/1))',
+        '+ 1 PR sans changement visible',
+        '- 2 commits',
+      ].join('\n'),
+    );
+    expect(message.content).toBe(
+      'Récap GitHub : 2 commits, 2 PR fusionnées, dont 1 sans changement visible, sur 1 dépôt',
+    );
+  });
+
+  // Seul le login exact du bot est exempté.
+  it.each(['dependabot', undefined])('auteur %j, sans section : « (sans changelog) »', (author) => {
+    expect(value(recap([], undefined, [pr(5, 'X', { author })]), 'octo/a')).toBe(
+      '- Titre 5 (sans changelog) ([\\#5](https://github.com/octo/a/pull/5))',
     );
   });
 

@@ -316,6 +316,7 @@ describe('listPullRequestsClosedBetween', () => {
       closed_at: '2026-01-01T15:00:00Z',
       pull_request: { merged_at: '2026-01-01T15:00:00Z' },
       body: 'Généré par un agent <!-- agent -->',
+      user: { login: 'dependabot[bot]' },
     });
     const rejected = item(2, { closed_at: '2026-01-01T16:00:00Z' });
     const { prs, searches } = closed([merged, rejected], (url) => {
@@ -349,6 +350,7 @@ describe('listPullRequestsClosedBetween', () => {
         number: 1,
         title: 'PR 1',
         url: `https://github.com/${REPO}/pull/1`,
+        author: 'dependabot[bot]',
         merged: true,
         createdAt: new Date('2026-01-01T10:00:00Z'),
         closedAt: new Date('2026-01-01T15:00:00Z'),
@@ -358,7 +360,13 @@ describe('listPullRequestsClosedBetween', () => {
         // Ouverte à 10:00 : les trois commits sont postérieurs.
         commitsAfterOpen: 3,
       },
-      expect.objectContaining({ number: 2, merged: false, body: '', commitsAfterFirstReview: 0 }),
+      expect.objectContaining({
+        number: 2,
+        author: undefined,
+        merged: false,
+        body: '',
+        commitsAfterFirstReview: 0,
+      }),
     ]);
   });
 

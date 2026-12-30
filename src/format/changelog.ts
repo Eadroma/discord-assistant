@@ -51,6 +51,13 @@ export function extractChangelog(body: string): string | undefined {
   return /[\p{L}\p{N}]/u.test(text) ? text : undefined;
 }
 
+/**
+ * Login de Dependabot. Ses PR n'ont pas de section à remplir : `.github/workflows/changelog.yml` les
+ * exempte, et le récap les compte « sans changement visible ». Un compte ne peut pas prendre ce nom
+ * (crochets interdits dans un login).
+ */
+export const DEPENDABOT = 'dependabot[bot]';
+
 /** « Aucun changement visible » : casse, espaces et point final ignorés. */
 export function isNoVisibleChange(changelog: string): boolean {
   return /^aucun changement visible ?\.?$/i.test(changelog.replace(/\s+/g, ' ').trim());
