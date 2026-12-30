@@ -45,7 +45,9 @@ it('envoie le DM sans serveur et utilise le même jour local pour chaque source'
   expect(text).toContain('Fin 01:00');
   expect(text).not.toContain('Fin 00:30');
   expect(text).toContain('2/3');
-  expect(text).toContain('Contacts reçus depuis minuit** · 4');
+  expect(text).toContain('📬 **Contacts** · Reçus depuis minuit : 4');
+  expect(text).toContain('📅 **Agenda**\n- 00:00–01:00 Fin 01:00');
+  expect(text).not.toContain('Agenda du');
 });
 
 it('répond en éphémère malgré une panne et ne divulgue pas son détail', async () => {
@@ -59,7 +61,7 @@ it('répond en éphémère malgré une panne et ne divulgue pas son détail', as
   expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
   const reply = editReply.mock.calls[0]?.[0];
   expect(reply?.allowedMentions).toEqual({ parse: [] });
-  expect(reply?.content).toContain('GitHub · données indisponibles');
+  expect(reply?.content).toContain('🐙 **GitHub** · Données indisponibles');
   expect(reply?.content).not.toContain('confidentiel');
   expect(reply?.content).toContain('2/3');
   expect(messenger.sent).toEqual([]);
@@ -80,4 +82,17 @@ it('garde les compteurs et signale les résultats partiels dans un seul message'
   expect(messenger.sent[0]).toContain('Agenda abrégé');
   expect(messenger.sent[0]).toContain('Résultats partiels');
   expect(messenger.sent[0]?.length).toBeLessThanOrEqual(2000);
+});
+
+it('garde l’en-tête de chaque rubrique quand une source est indisponible', async () => {
+  const { sum, calendar, briefing, messenger } = setup();
+  sum.mockRejectedValue(new Error('lecture impossible'));
+  calendar.events = [];
+  await briefing.tasks[0]?.run();
+  const [text] = messenger.sent;
+  expect(text).toContain(
+    '🌐 **Sites** · Données indisponibles\n📬 **Contacts** · Données indisponibles',
+  );
+  expect(text).toContain('📅 **Agenda** · Aucun événement en cours ou à venir');
+  expect(text).not.toContain('Compteurs');
 });

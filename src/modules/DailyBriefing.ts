@@ -2,7 +2,14 @@ import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask, SlashCommand } from '../core/Module.js';
 import { formatAgenda, localDate, longDate } from '../format/agenda.js';
-import { compactAgenda, formatCounters, formatOpenPrs } from '../format/briefing.js';
+import {
+  HEADER,
+  briefingAgenda,
+  emptyAgenda,
+  formatCounters,
+  formatOpenPrs,
+  unavailable,
+} from '../format/briefing.js';
 import type { CalendarClient } from '../services/CalendarClient.js';
 import type { DailyCounters } from '../services/DailyCounters.js';
 import type { OwnerMessenger } from '../services/OwnerMessenger.js';
@@ -61,30 +68,39 @@ export class DailyBriefing implements Module {
     const sections: Promise<string>[] = [];
     if (github)
       sections.push(
-        this.section('GitHub', async () => formatOpenPrs(await github.listOpenPullRequests())),
+        this.section('GitHub', [HEADER.github], async () =>
+          formatOpenPrs(await github.listOpenPullRequests()),
+        ),
       );
     if (sites || contacts)
       sections.push(
-        this.section('Compteurs', async () =>
-          formatCounters(await counters.sum([date], ''), { sites, contacts }),
+        this.section(
+          'Compteurs',
+          [...(sites ? [HEADER.sites] : []), ...(contacts ? [HEADER.contacts] : [])],
+          async () => formatCounters(await counters.sum([date], ''), { sites, contacts }),
         ),
       );
     if (calendar)
       sections.push(
-        this.section('Agenda', async () => {
+        this.section('Agenda', [HEADER.agenda], async () => {
           const events = await calendar.listEventsForDay(date, tz);
           const remaining = events.filter(
             (event) => event.kind === 'all-day' || Date.parse(event.end) > now.getTime(),
           );
           return remaining.length
-            ? compactAgenda(formatAgenda(remaining, { date, tz }))
-            : '📅 Aucun événement en cours ou à venir aujourd’hui.';
+            ? briefingAgenda(formatAgenda(remaining, { date, tz }))
+            : emptyAgenda();
         }),
       );
     return [`☀️ **Briefing du ${longDate(date)}**`, ...(await Promise.all(sections))].join('\n\n');
   }
 
-  private async section(source: string, read: () => Promise<string>): Promise<string> {
+  /** `headers` : les lignes affichées « Données indisponibles » si `read` échoue. */
+  private async section(
+    source: string,
+    headers: readonly string[],
+    read: () => Promise<string>,
+  ): Promise<string> {
     try {
       return await read();
     } catch (error) {
@@ -93,7 +109,7 @@ export class DailyBriefing implements Module {
         source,
         code: errorCode(error) ?? 'erreur',
       });
-      return `${source} · données indisponibles`;
+      return headers.map(unavailable).join('\n');
     }
   }
 }
