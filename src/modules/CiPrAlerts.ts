@@ -2,7 +2,12 @@ import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { ConfigError } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ModuleButtons, ModuleEvents, ScheduledTask } from '../core/Module.js';
-import { ALERTS_BUTTON_PREFIX, commitTitle, parseAlertsCustomId } from '../format/alerts.js';
+import {
+  ALERTS_BUTTON_PREFIX,
+  commitTitle,
+  oneLine,
+  parseAlertsCustomId,
+} from '../format/alerts.js';
 import type { ChannelIssue, ChannelMessenger } from '../services/ChannelMessenger.js';
 import type { DailyAlerts } from '../services/DailyAlerts.js';
 import { GitHubError, type GitHubHttp } from '../services/GitHubHttp.js';
@@ -41,6 +46,8 @@ export const MAX_PRS_PER_TICK = 8;
 export const RUNS_PER_PAGE = 10;
 /** Ids de runs en échec mémorisés par dépôt. */
 const MAX_SEEN_RUNS = 50;
+/** Workflows rouges mémorisés par dépôt : au-delà, ceux dont l'échec est le plus ancien sont oubliés. */
+export const MAX_RED_WORKFLOWS = 50;
 
 /** Clés de `state.json`. */
 export const RUNS_KEY = 'ciPrAlertsRuns';
@@ -80,8 +87,11 @@ interface MainRun {
 interface MainState {
   /** Workflows rouges : id du workflow → id de son dernier run en échec. */
   readonly red: Map<string, number>;
-  /** Passage au rouge pas encore notifié. */
-  notify: boolean;
+  /**
+   * Passages au rouge pas encore notifiés : id du workflow (toujours présent dans `red`) → son nom,
+   * coupé par {@link oneLine}, vide s'il est inconnu.
+   */
+  readonly notify: Map<string, string>;
 }
 
 /**
@@ -92,10 +102,10 @@ interface MainState {
  * - PR dont la CI est verte et sans changement demandé sur GitHub : une alerte par tête ; une
  *   nouvelle seulement si la tête change puis remplit de nouveau ces deux conditions.
  *
- * Seul le passage de `main` du vert au rouge donne un message séparé, donc une notification. Un
- * workflow est rouge de son échec jusqu'à la réussite du même run relancé ou d'un run plus récent
- * du même workflow ; un run annulé ou ignoré ne change rien. Tant qu'un workflow est rouge, l'échec
- * d'un autre ne notifie pas.
+ * Seul le passage d'un workflow de `main` du vert au rouge donne un message séparé, donc une
+ * notification. Un workflow est rouge de son échec jusqu'à la réussite du même run relancé ou d'un
+ * run plus récent du même workflow ; un run annulé ou ignoré ne change rien. Chaque workflow a son
+ * état : qu'un autre soit déjà rouge, ou repasse au vert, n'y change rien.
  *
  * Salon privé obligatoire : à la connexion (`ready`), le module vérifie que `@everyone` ne voit pas
  * le salon. Avant ce contrôle, si le salon est public ou si la permission est illisible, aucun
@@ -236,15 +246,17 @@ export class CiPrAlerts implements Module {
     });
   }
 
-  /** Un message par dépôt dont `main` vient de passer au rouge ; un échec est retenté au passage suivant. */
+  /** Un message par workflow qui vient de passer au rouge ; un échec est retenté au passage suivant. */
   private async notifyRed(): Promise<void> {
     const memory = await this.loadMain();
     for (const repo of this.repos) {
       const main = memory.get(repo);
-      if (!main?.notify || !(await this.daily.notifyMainRed(repo))) continue;
-      main.notify = false;
-      await this.write(MAIN_KEY, mainJson(memory));
-      this.logger.info('passage de main au rouge notifié');
+      for (const [workflow, name] of [...(main?.notify ?? [])]) {
+        if (!(await this.daily.notifyMainRed(repo, name))) continue;
+        main?.notify.delete(workflow);
+        await this.write(MAIN_KEY, mainJson(memory));
+        this.logger.info('passage de main au rouge notifié');
+      }
     }
   }
 
@@ -275,7 +287,7 @@ export class CiPrAlerts implements Module {
         this.logger.warn('runs de CI indisponibles', { code: errorCode(error) ?? 'erreur' });
         continue;
       }
-      const main = mains.get(repo) ?? { red: new Map<string, number>(), notify: false };
+      const main = mains.get(repo) ?? emptyMain();
       mains.set(repo, main);
       const known = memory.get(repo);
       memory.set(repo, await this.applyRuns(repo, runs, main, known));
@@ -313,9 +325,8 @@ export class CiPrAlerts implements Module {
         // Réussite plus ancienne que l'échec : le workflow reste rouge.
         if (redRun === undefined || run.id < redRun) continue;
         main.red.delete(workflow);
-        if (main.red.size > 0) continue;
-        main.notify = false;
-        if (known === undefined) continue;
+        main.notify.delete(workflow);
+        if (main.red.size > 0 || known === undefined) continue;
         await this.daily.add({ kind: 'ci-green', ...alert });
         this.logger.info('alerte CI ajoutée (retour au vert)');
         continue;
@@ -326,15 +337,15 @@ export class CiPrAlerts implements Module {
         (other) => !other.failed && other.workflowId === run.workflowId && other.id > run.id,
       );
       if (!isNew && superseded) continue;
-      const wasGreen = main.red.size === 0;
       main.red.set(workflow, Math.max(redRun ?? 0, run.id));
       if (!isNew) continue;
       seen.unshift(runKey(run));
       if (known === undefined) continue;
-      if (wasGreen) main.notify = true;
+      if (redRun === undefined) main.notify.set(workflow, oneLine(run.workflow));
       await this.daily.add({ kind: 'ci-red', ...alert });
       this.logger.info('alerte CI ajoutée');
     }
+    trimRed(main);
     return seen.slice(0, MAX_SEEN_RUNS);
   }
 
@@ -438,20 +449,14 @@ export class CiPrAlerts implements Module {
     return this.runsMemory;
   }
 
-  /** État de `main` : lu une seule fois ; une entrée mal formée est ignorée. */
+  /** État de `main` des dépôts surveillés : lu une seule fois ; une entrée mal formée est ignorée. */
   private async loadMain(): Promise<Map<string, MainState>> {
     if (this.mainMemory === undefined) {
       const stored = await this.readJson(MAIN_KEY);
       this.mainMemory = new Map();
-      for (const [repo, value] of Object.entries(stored ?? {})) {
-        if (!isRecord(value) || !isRecord(value.red)) continue;
-        const red = Object.entries(value.red).filter(
-          (entry): entry is [string, number] => /^\d+$/.test(entry[0]) && isId(entry[1]),
-        );
-        this.mainMemory.set(repo, {
-          red: new Map(red),
-          notify: value.notify === true && red.length > 0,
-        });
+      for (const repo of this.repos) {
+        const main = parseMain(stored?.[repo]);
+        if (main !== undefined) this.mainMemory.set(repo, main);
       }
     }
     return this.mainMemory;
@@ -530,12 +535,54 @@ function isId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 }
 
+function emptyMain(): MainState {
+  return { red: new Map(), notify: new Map() };
+}
+
+/** Oublie les workflows dont l'échec est le plus ancien, au-delà de {@link MAX_RED_WORKFLOWS}. */
+function trimRed({ red, notify }: MainState): void {
+  const oldest = [...red].sort((a, b) => b[1] - a[1]).slice(MAX_RED_WORKFLOWS);
+  for (const [workflow] of oldest) {
+    red.delete(workflow);
+    notify.delete(workflow);
+  }
+}
+
+/**
+ * État de `main` d'un dépôt relu de `state.json`, ou `undefined` s'il n'a pas la forme attendue.
+ * Avant #94, `notify` était un booléen pour tout le dépôt : `true` veut dire qu'aucun des workflows
+ * rouges n'a été notifié, donc chacun reste à notifier, sans nom ; `false`, qu'il n'y a rien à
+ * envoyer. Un nom qui n'est pas un texte devient vide : la notification part quand même.
+ */
+function parseMain(value: unknown): MainState | undefined {
+  if (!isRecord(value) || !isRecord(value.red)) return undefined;
+  const main = emptyMain();
+  for (const [workflow, runId] of Object.entries(value.red)) {
+    if (isWorkflowKey(workflow) && isId(runId)) main.red.set(workflow, runId);
+  }
+  trimRed(main);
+  const { notify } = value;
+  for (const workflow of main.red.keys()) {
+    if (notify === true) main.notify.set(workflow, '');
+    if (!isRecord(notify) || !Object.hasOwn(notify, workflow)) continue;
+    const name = notify[workflow];
+    main.notify.set(workflow, typeof name === 'string' ? oneLine(name) : '');
+  }
+  return main;
+}
+
+/** Id de workflow écrit par `String()`, ou `0` (id absent du run). */
+function isWorkflowKey(text: string): boolean {
+  const id = Number(text);
+  return String(id) === text && (id === 0 || isId(id));
+}
+
 function mainJson(memory: ReadonlyMap<string, MainState>): string {
   return JSON.stringify(
     Object.fromEntries(
       [...memory].map(([repo, { red, notify }]) => [
         repo,
-        { red: Object.fromEntries(red), notify },
+        { red: Object.fromEntries(red), notify: Object.fromEntries(notify) },
       ]),
     ),
   );

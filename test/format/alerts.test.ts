@@ -101,7 +101,10 @@ describe('formatAlertsPage', () => {
 
   it('aucun texte ne dit « prête », « fusionnable » ou « ready »', () => {
     const { embed } = formatAlertsPage([red(), green(), restored()], PARIS);
-    const texts = [JSON.stringify(embed), formatMainRed('octo-user/projet', 'https://x.test')];
+    const texts = [
+      JSON.stringify(embed),
+      formatMainRed('octo-user/projet', 'CI', 'https://x.test'),
+    ];
     expect(texts.join('\n')).not.toMatch(/prête|fusionnable|ready/i);
   });
 
@@ -174,10 +177,28 @@ describe('formatAlertsPage', () => {
 
 describe('formatMainRed', () => {
   it('une ligne, avec ou sans lien', () => {
-    expect(formatMainRed('octo-user/projet', 'https://discord.com/channels/1/2/3')).toBe(
-      '🔴 **CI en échec sur `main`** · `projet` · [Voir les alertes du jour](https://discord.com/channels/1/2/3)',
+    expect(formatMainRed('octo-user/projet', 'Deploy', 'https://discord.com/channels/1/2/3')).toBe(
+      '🔴 **CI en échec sur `main`** · `projet` · Deploy · [Voir les alertes du jour](https://discord.com/channels/1/2/3)',
     );
-    expect(formatMainRed('octo-user/projet')).toBe('🔴 **CI en échec sur `main`** · `projet`');
+    expect(formatMainRed('octo-user/projet', 'Deploy')).toBe(
+      '🔴 **CI en échec sur `main`** · `projet` · Deploy',
+    );
+  });
+
+  it.each(['', ' \n\t', '\u202e'])('nom vide (%j) : omis', (workflow) => {
+    expect(formatMainRed('octo-user/projet', workflow)).toBe(
+      '🔴 **CI en échec sur `main`** · `projet`',
+    );
+  });
+
+  it('nom de workflow échappé, sur une ligne, sans lien ni mention, coupé', () => {
+    const text = formatMainRed('octo-user/projet', '*a* `b`\n<@1> [c](https://x.test) \u202ed');
+    expect(text).toBe(
+      '🔴 **CI en échec sur `main`** · `projet` · ' +
+        '\\*a\\* \\`b\\` \\<\\@1\\> \\[c\\]\\(https:\u200b//x.test\\) d',
+    );
+    const url = 'https://discord.com/channels/1/2/3';
+    expect(formatMainRed('octo-user/projet', '*'.repeat(50_000), url).length).toBeLessThan(400);
   });
 });
 
