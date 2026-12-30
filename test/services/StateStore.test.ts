@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JsonFileStateStore, STATE_FILE } from '../../src/services/StateStore.js';
 import { FakeLogger } from '../doubles/FakeLogger.js';
 
@@ -121,6 +121,31 @@ describe('JsonFileStateStore', () => {
       expect(logger.byLevel('info')).toHaveLength(1);
     });
 
+    it('checkWritable réussi avec un changement en attente : issue() garde le code jusqu’à l’écriture', async () => {
+      const { dir, store: s, logger } = await blocked();
+      await s.set(KEY, ID);
+      const code = s.issue();
+      expect(code).toMatch(/^E[A-Z]+$/);
+      await rm(dir);
+      await s.checkWritable();
+      expect(s.issue()).toBe(code);
+      expect(logger.byLevel('info')).toEqual([]);
+      await s.set('autre', 'y');
+      expect(s.issue()).toBeUndefined();
+    });
+
+    it('une tâche qui rejette (journal en panne) : erreur rendue à l’appelant, la file continue', async () => {
+      const { dir, store: s, logger } = await blocked();
+      logger.error = () => {
+        throw new Error('journal en panne');
+      };
+      await expect(s.set(KEY, ID)).rejects.toThrow('journal en panne');
+      await rm(dir);
+      await s.set('autre', 'y');
+      expect(await s.get('autre')).toBe('y');
+      expect(await s.get(KEY)).toBe(ID);
+    });
+
     it('checkWritable le détecte avant toute écriture, sans rejeter', async () => {
       const { store: s } = await blocked();
       expect(s.issue()).toBeUndefined();
@@ -159,27 +184,41 @@ describe('JsonFileStateStore', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'state.json illisible (droits) dans un dossier inscriptible : jamais remplacé',
-    async () => {
-      const file = join(root, STATE_FILE);
-      await store().store.set('ancienne', 'valeur');
-      await chmod(file, 0o000);
-      const { store: s } = store();
-      await s.checkWritable();
-      await s.set(KEY, ID);
-      expect(await s.get(KEY)).toBe(ID);
-      await chmod(file, 0o600);
-      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ancienne: 'valeur' });
-      // Lisible de nouveau : la prochaine écriture complète le fichier.
-      await s.set('autre', 'y');
-      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
-        ancienne: 'valeur',
-        [KEY]: ID,
-        autre: 'y',
-      });
-    },
-  );
+  it('state.json en mode 000 dans un dossier inscriptible : compté comme vide, jamais remplacé', async () => {
+    const file = join(root, STATE_FILE);
+    await store().store.set('ancienne', 'valeur');
+    await chmod(file, 0o000);
+    const { store: s } = store();
+    // Sans effet pour root (et sous Windows) : l'erreur de lecture est alors simulée.
+    const readable = await readFile(file).then(
+      () => true,
+      () => false,
+    );
+    const simulated = readable
+      ? vi
+          .spyOn(s as unknown as { read(): Promise<Record<string, string>> }, 'read')
+          .mockRejectedValue(Object.assign(new Error('lecture refusée'), { code: 'EACCES' }))
+      : undefined;
+
+    await s.checkWritable();
+    expect(s.issue()).toBe('EACCES');
+    // Choix voulu : un fichier illisible compte comme vide, comme un fichier corrompu. get ne rejette
+    // pas et ne connaît plus l'ancienne valeur ; le DM de santé l'annonce au démarrage.
+    await expect(s.get('ancienne')).resolves.toBeUndefined();
+    await expect(s.set(KEY, ID)).resolves.toBeUndefined();
+    expect(await s.get(KEY)).toBe(ID);
+
+    simulated?.mockRestore();
+    await chmod(file, 0o600);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ancienne: 'valeur' });
+    // Lisible de nouveau : la prochaine écriture complète le fichier.
+    await s.set('autre', 'y');
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+      ancienne: 'valeur',
+      [KEY]: ID,
+      autre: 'y',
+    });
+  });
 
   it('delete supprime la clé et garde les autres, y compris depuis une autre instance', async () => {
     const { store: first } = store();

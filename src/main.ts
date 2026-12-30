@@ -318,9 +318,8 @@ export interface ModuleDeps {
   readonly messenger: OwnerMessenger & EmbedMessenger;
   readonly logger: Logger;
   readonly client: ChannelsClient;
-  readonly state: StateStore;
-  /** Code de l'erreur si `state` n'est gardé qu'en mémoire ; absent = jamais signalé. */
-  readonly stateIssue?: () => string | undefined;
+  /** `issue()` : code de l'erreur si l'état n'est gardé qu'en mémoire ; absent = jamais signalé. */
+  readonly state: StateStore & { issue?(): string | undefined };
   readonly disabledModules: () => readonly DisabledModule[];
 }
 
@@ -349,7 +348,7 @@ export function buildModules(config: Config, deps: ModuleDeps): Module[] {
   return [
     ...optional.filter((module): module is Module => module !== undefined),
     incidentsModule(config, messenger, logger, state),
-    healthModule(config, messenger, logger, state, disabledModules, alerts, deps.stateIssue),
+    healthModule(config, messenger, logger, state, disabledModules, alerts, () => state.issue?.()),
   ];
 }
 
@@ -398,7 +397,6 @@ export async function main(env: Env, logger: Logger = new ConsoleLogger()): Prom
     logger,
     client,
     state,
-    stateIssue: () => state.issue(),
     disabledModules: () => bot.disabledModules(),
   })) {
     bot.register(module);

@@ -120,8 +120,10 @@ export class JsonFileStateStore implements StateStore {
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
-    this.writes = this.writes.then(task);
-    return this.writes;
+    const run = this.writes.then(task);
+    // Une tâche qui rejette n'empêche pas les suivantes ; l'appelant reçoit son erreur.
+    this.writes = run.catch(() => undefined);
+    return run;
   }
 
   /** Fichier et changements en attente. Un fichier illisible compte comme vide si l'état est en mémoire. */

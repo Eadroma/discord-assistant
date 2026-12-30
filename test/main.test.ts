@@ -327,7 +327,6 @@ describe('buildModules', () => {
         logger,
         client: NO_CLIENT,
         state,
-        stateIssue: () => state.issue(),
         disabledModules: () => [],
       });
       await modules.at(-1)?.events?.ready?.();
