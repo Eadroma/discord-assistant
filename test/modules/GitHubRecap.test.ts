@@ -290,6 +290,7 @@ describe('GitHubRecap : changelogs des PR fusionnées', () => {
       number,
       title: `Titre ${String(number)}`,
       url: `https://github.com/octo/alpha/pull/${String(number)}`,
+      author: 'octo',
       merged: true,
       createdAt: NOW,
       closedAt: NOW,

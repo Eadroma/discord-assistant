@@ -21,6 +21,7 @@ function pr(overrides: Partial<ClosedPullRequest> = {}): ClosedPullRequest {
     number: 1,
     title: 'Titre secret',
     url: 'https://github.com/octo/prive/pull/1',
+    author: 'octo',
     merged: true,
     createdAt: new Date('2026-12-15T10:00:00Z'),
     closedAt: new Date('2026-12-15T12:00:00Z'),
