@@ -21,7 +21,11 @@ import { DependabotRestClient } from './services/DependabotClient.js';
 import { GitHubRestClient } from './services/GitHubClient.js';
 import { GitHubHttp } from './services/GitHubHttp.js';
 import { GitHubTokenClient } from './services/GitHubTokenClient.js';
-import { DiscordOwnerMessenger, type OwnerMessenger } from './services/OwnerMessenger.js';
+import {
+  DiscordOwnerMessenger,
+  type EmbedMessenger,
+  type OwnerMessenger,
+} from './services/OwnerMessenger.js';
 import { GitHubPullRequestClient, type PullRequestClient } from './services/PullRequestClient.js';
 import { RepoActivityRestClient } from './services/RepoActivityClient.js';
 import { CronScheduler } from './services/Scheduler.js';
@@ -73,7 +77,7 @@ export function contactModule(
 /** Module récap GitHub si sa section de config existe, sinon `undefined` (module non enregistré). */
 export function githubModule(
   config: Pick<Config, 'github' | 'timezone'>,
-  messenger: OwnerMessenger,
+  messenger: OwnerMessenger & EmbedMessenger,
   logger: Logger,
   counters?: DailyCounters,
 ): GitHubRecap | undefined {
@@ -300,7 +304,8 @@ export function buildBotDeps(
 }
 
 export interface ModuleDeps {
-  readonly messenger: OwnerMessenger;
+  /** Le récap GitHub envoie un embed ; les autres modules, du texte. */
+  readonly messenger: OwnerMessenger & EmbedMessenger;
   readonly logger: Logger;
   readonly client: ChannelsClient;
   readonly state: StateStore;

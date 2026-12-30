@@ -1,17 +1,23 @@
 import type { GitHubConfig } from '../config.js';
 import { errorCode, type Logger } from '../core/Logger.js';
 import type { Module, ScheduledTask } from '../core/Module.js';
-import { formatGitHubRecap, formatGitHubUnavailable } from '../format/github.js';
+import {
+  formatGitHubRecapEmbed,
+  formatGitHubUnavailable,
+  NO_GITHUB_ACTIVITY,
+  type RecapMessage,
+} from '../format/github.js';
 import { COUNTER, localDay, type DailyCounters } from '../services/DailyCounters.js';
 import { GitHubError, type GitHubClient, type GitHubEvent } from '../services/GitHubClient.js';
-import type { OwnerMessenger } from '../services/OwnerMessenger.js';
+import type { EmbedMessenger, OwnerMessenger } from '../services/OwnerMessenger.js';
 import type { OthersActivity, RepoActivityClient } from '../services/RepoActivityClient.js';
 
 export interface GitHubRecapDeps {
   readonly github: GitHubClient;
   /** Activité des autres sur les dépôts publics (section « Sur tes dépôts ») ; absente = section omise. */
   readonly activity?: RepoActivityClient | undefined;
-  readonly messenger: OwnerMessenger;
+  /** Texte simple pour la journée vide ou l'erreur, embed sinon. */
+  readonly messenger: OwnerMessenger & EmbedMessenger;
   /** Seule l'heure du récap sert ici : le jeton reste dans le GitHubClient. */
   readonly config: Pick<GitHubConfig, 'cron'>;
   readonly logger: Logger;
@@ -28,7 +34,7 @@ export class GitHubRecap implements Module {
   public readonly tasks: readonly ScheduledTask[];
   private readonly github: GitHubClient;
   private readonly activity: RepoActivityClient | undefined;
-  private readonly messenger: OwnerMessenger;
+  private readonly messenger: OwnerMessenger & EmbedMessenger;
   private readonly logger: Logger;
   private readonly now: () => Date;
   private readonly weekly: GitHubRecapDeps['weekly'];
@@ -46,22 +52,24 @@ export class GitHubRecap implements Module {
   public async sendRecap(): Promise<void> {
     const now = this.now();
     const since = new Date(now.getTime() - WINDOW_MS);
-    let text: string;
+    let message: RecapMessage | undefined;
     try {
       const [events, others] = await Promise.all([
         this.github.listEventsSince(since),
         this.othersSince(since),
       ]);
-      text = formatGitHubRecap(events, others);
+      message = formatGitHubRecapEmbed(events, others);
       this.logger.info('récap GitHub prêt', { events: events.length });
       await this.count(events, others, now);
     } catch (error) {
       // Seul le code est gardé : ni le message d'origine, ni l'URL, ni le jeton.
       const code = error instanceof GitHubError ? error.code : 'erreur';
       this.logger.error('récap GitHub indisponible', { code });
-      text = formatGitHubUnavailable(code);
+      await this.messenger.send(formatGitHubUnavailable(code));
+      return;
     }
-    await this.messenger.send(text);
+    if (message === undefined) await this.messenger.send(NO_GITHUB_ACTIVITY);
+    else await this.messenger.sendEmbed(message.content, message.embed);
   }
 
   /**

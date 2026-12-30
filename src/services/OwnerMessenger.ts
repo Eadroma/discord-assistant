@@ -5,11 +5,36 @@ export interface OwnerMessenger {
   send(text: string): Promise<void>;
 }
 
+export interface EmbedField {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** Embed Discord réduit à ce qu'utilise le bot ; objet simple, sans discord.js. */
+export interface OwnerEmbed {
+  readonly title: string;
+  readonly color: number;
+  readonly fields: readonly EmbedField[];
+}
+
+/** DM avec un embed, à part d'OwnerMessenger : seul le récap GitHub en a besoin. */
+export interface EmbedMessenger {
+  /**
+   * Un seul message : `content` (moins de 2000 caractères) et `embed`. L'appelant respecte les
+   * limites Discord (25 champs, 1024 caractères par valeur, 6000 au total).
+   */
+  sendEmbed(content: string, embed: OwnerEmbed): Promise<void>;
+}
+
 /** Ce que DiscordOwnerMessenger utilise du client discord.js (que `Client` satisfait). */
 export interface DmCapableClient {
   readonly users: {
     fetch(id: string): Promise<{
-      send(options: { content: string; allowedMentions: { parse: [] } }): Promise<unknown>;
+      send(options: {
+        content: string;
+        embeds?: { title: string; color: number; fields: EmbedField[] }[];
+        allowedMentions: { parse: [] };
+      }): Promise<unknown>;
     }>;
   };
 }
@@ -20,7 +45,7 @@ export interface DiscordOwnerMessengerDeps {
 }
 
 /** DM au propriétaire. Aucune mention n'est résolue (`allowedMentions: { parse: [] }`). */
-export class DiscordOwnerMessenger implements OwnerMessenger {
+export class DiscordOwnerMessenger implements OwnerMessenger, EmbedMessenger {
   private readonly client: DmCapableClient;
   private readonly ownerUserId: string;
 
@@ -36,5 +61,16 @@ export class DiscordOwnerMessenger implements OwnerMessenger {
     for (const content of chunks) {
       await owner.send({ content, allowedMentions: { parse: [] } });
     }
+  }
+
+  public async sendEmbed(content: string, embed: OwnerEmbed): Promise<void> {
+    const owner = await this.client.users.fetch(this.ownerUserId);
+    await owner.send({
+      content,
+      embeds: [
+        { title: embed.title, color: embed.color, fields: embed.fields.map((f) => ({ ...f })) },
+      ],
+      allowedMentions: { parse: [] },
+    });
   }
 }
