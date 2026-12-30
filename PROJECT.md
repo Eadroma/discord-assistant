@@ -94,6 +94,7 @@ src/
     Scheduler.ts             # interface + CronScheduler (node-cron, fuseau TZ)
     StateStore.ts            # interface + JsonFileStateStore (écriture atomique)
     GitHubClient.ts          # interface + GitHubRestClient (fetch)
+    githubPatterns.ts        # regex partagées : REPO (`propriétaire/nom`), GITHUB_URL (lien affiché)
     CalendarClient.ts        # interface + GoogleCalendarClient (compte de service)
   modules/
     ContactNotifier.ts       # class ContactNotifier implements Module

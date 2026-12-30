@@ -1,5 +1,6 @@
 import cron from 'node-cron';
 import type { Logger } from './core/Logger.js';
+import { REPO } from './services/githubPatterns.js';
 import { isSafeStatusUrl } from './services/StatusClient.js';
 import { isSafeUpstashUrl } from './services/UptimeStore.js';
 
@@ -119,7 +120,6 @@ export const DEFAULT_AGENT_PR_MARKER = 'Generated with [Claude Code]';
 export const MIN_AGENT_MARKER_LENGTH = 8;
 /** Dépôts au plus dans `ALERTS_REPOS` (même plafond que CiPrAlerts, qui le revérifie). */
 export const MAX_ALERT_REPOS = 10;
-const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 
 /**
  * Erreur de configuration : le message nomme la variable, jamais sa valeur. `code` est le nom de

@@ -4,6 +4,7 @@ import type { Module, ModuleEvents, ScheduledTask } from '../core/Module.js';
 import { formatCiFailure, formatPrGreen } from '../format/alerts.js';
 import type { ChannelIssue, ChannelMessenger } from '../services/ChannelMessenger.js';
 import { GitHubError, type GitHubHttp } from '../services/GitHubHttp.js';
+import { REPO } from '../services/githubPatterns.js';
 import type { OpenPullRequest, PullRequestClient } from '../services/PullRequestClient.js';
 import type { StateStore } from '../services/StateStore.js';
 
@@ -44,7 +45,6 @@ export const PRS_KEY = 'ciPrAlertsPrs';
 export const CONFIG_CODE = 'ALERTS_REPOS';
 export const CHANNEL_CODE = 'ALERTS_CHANNEL_ID';
 
-const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const SNOWFLAKE = /^\d{17,20}$/;
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);

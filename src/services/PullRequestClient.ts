@@ -1,5 +1,6 @@
 import { errorCode, type Logger } from '../core/Logger.js';
 import { GitHubError, GitHubHttp, type FetchLike } from './GitHubHttp.js';
+import { REPO } from './githubPatterns.js';
 
 /** PR ouverte d'un dépôt du compte. `title` vient de GitHub : à échapper avant affichage. */
 export interface OpenPullRequest {
@@ -47,9 +48,9 @@ export interface ClosedPullRequest {
   readonly body: string;
   /**
    * Commits dont la date de committer est postérieure à la première relecture (même définition
-   * que `reviewed` : approbation, changements demandés ou relecture rejetée ; un simple
-   * commentaire ne compte pas) ; `0` sans relecture ; `undefined` si le détail n'a pas pu être lu
-   * ou si la PR dépasse {@link MAX_DETAILED}. Approximation : l'API ne donne pas la date de push.
+   * que `reviewed` : approbation ou changements demandés ; ni un simple commentaire ni une
+   * relecture rejetée ne comptent) ; `0` sans relecture ; `undefined` si le détail n'a pas pu
+   * être lu ou si la PR dépasse {@link MAX_DETAILED}. Approximation : l'API ne donne pas la date de push.
    * Après un rebase, tous les commits réécrits prennent une date de committer récente : le chiffre
    * est alors surestimé.
    */
@@ -90,17 +91,12 @@ const PER_PAGE = 100;
 const MAX_PAGES = 3;
 /** PR fermées dont on lit relectures et commits, au plus, par appel. */
 export const MAX_DETAILED = 10;
-/**
- * `propriétaire/nom` ; les segments `.` et `..` sont refusés (ils changeraient le chemin de l'URL).
- * Doublon volontaire de `GitHubClient.ts` : `GitHubHttp.ts` n'est pas modifié ici (voir la PR).
- */
-const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 /** Login GitHub : rien qui puisse ajouter un qualificatif à la recherche. */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPOS_PREFIX = 'https://api.github.com/repos/';
 
-/** Relectures qui comptent (`reviewed`, première relecture) : pas `COMMENTED` ni `PENDING`. */
+/** États lus pour le dernier verdict d'un relecteur : pas `COMMENTED` ni `PENDING`. */
 const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 
 const FAILED_CONCLUSIONS = new Set([
@@ -353,10 +349,13 @@ function latestVerdicts(reviews: unknown[]): Map<string, string> {
   return verdicts;
 }
 
+/** Première approbation ou demande de changements ; une relecture rejetée (`DISMISSED`) ne compte pas. */
 function firstReviewAt(reviews: unknown[]): Date | undefined {
   let first: Date | undefined;
   for (const review of reviews) {
-    if (!isRecord(review) || !VERDICTS.has(str(review, 'state') ?? '')) continue;
+    if (!isRecord(review)) continue;
+    const state = str(review, 'state');
+    if (state !== 'APPROVED' && state !== 'CHANGES_REQUESTED') continue;
     const at = date(review, 'submitted_at');
     if (at !== undefined && (first === undefined || at < first)) first = at;
   }

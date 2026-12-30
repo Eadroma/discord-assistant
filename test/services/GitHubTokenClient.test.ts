@@ -44,6 +44,25 @@ describe('GitHubTokenClient', () => {
     expect(urls).toEqual(['https://api.github.com/rate_limit']);
   });
 
+  it('304 : l’expiration portée par le 304 remplace celle du 200 gardé', async () => {
+    const reply = (status: number, expiration: string) =>
+      new Response(status === 304 ? null : '{}', {
+        status,
+        headers: { etag: '"a"', 'github-authentication-token-expiration': expiration },
+      });
+    const replies = [reply(200, '2027-03-01 12:00:00 UTC'), reply(304, '2027-06-01 12:00:00 UTC')];
+    const conditional: (string | undefined)[] = [];
+    const fetch: FetchLike = (_url, init) => {
+      conditional.push((init.headers as Record<string, string>)['If-None-Match']);
+      const next = replies.shift();
+      return next ? Promise.resolve(next) : Promise.reject(new Error('requête en trop'));
+    };
+    const tokens = new GitHubTokenClient(new GitHubHttp({ token: TOKEN, fetch }));
+    await expect(tokens.tokenExpiration()).resolves.toEqual(new Date('2027-03-01T12:00:00Z'));
+    await expect(tokens.tokenExpiration()).resolves.toEqual(new Date('2027-06-01T12:00:00Z'));
+    expect(conditional).toEqual([undefined, '"a"']);
+  });
+
   it('sans en-tête : null', async () => {
     await expect(client({}).tokens.tokenExpiration()).resolves.toBeNull();
   });

@@ -155,8 +155,17 @@ describe('describeError (nom filtré)', () => {
     const error = Object.assign(new Error('x'), { code: 'ECONNRESET' });
     error.name = 'Erreur avec espaces et Bearer jeton';
     expect(describeError(error)).toBe('Error [ECONNRESET]');
+  });
+
+  it('retire le suffixe [n] de DiscordAPIError : le code n’est écrit qu’une fois', () => {
+    const error = Object.assign(new Error('x'), { code: 50007 });
     error.name = 'DiscordAPIError[50007]';
-    expect(describeError(error)).toBe('Error [ECONNRESET]');
+    expect(describeError(error)).toBe('DiscordAPIError [50007]');
+    // Le reste du nom passe toujours le contrôle ; un suffixe non numérique n'est pas retiré.
+    error.name = `ghp_${'x'.repeat(20)}[50007]`;
+    expect(describeError(error)).toBe('Error [50007]');
+    error.name = 'DiscordAPIError[jeton]';
+    expect(describeError(error)).toBe('Error [50007]');
   });
 
   it('garde les noms usuels', () => {

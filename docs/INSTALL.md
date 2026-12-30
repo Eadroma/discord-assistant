@@ -160,7 +160,7 @@ Avec la surveillance des sites, le bot peut écrire chaque contrôle dans une ba
 3. Sur la VM, dans `/etc/discord-assistant/env` (étape 7) : `UPSTASH_REDIS_REST_URL` et `UPSTASH_REDIS_REST_TOKEN`. Le jeton en lecture seule va dans Vercel, pour eadroma-dev, jamais sur la VM.
 4. `sudo systemctl restart discord-assistant`.
 
-L'URL doit être en https, sans identifiants ni port : sinon le module est désactivé et le DM de santé signale `UPSTASH_REDIS_REST_URL`. Sans les deux variables, rien n'est écrit. Un échec d'écriture (Upstash indisponible, jeton refusé) est journalisé avec son code seulement (`historique de disponibilité non enregistré`, `code="401"` par exemple) : les alertes partent quand même, et le contrôle suivant écrit normalement. Ce contrôle-là manque à l'historique.
+L'URL doit être en https, sans identifiants ni port : sinon le module est désactivé et le DM de santé signale `UPSTASH_REDIS_REST_URL`. Sans les deux variables, rien n'est écrit. Un échec d'écriture (Upstash indisponible, jeton refusé) est journalisé avec son code seulement (`historique de disponibilité non enregistré`, `code="401"` par exemple) : les alertes partent quand même, et le contrôle suivant écrit normalement. Ce contrôle-là et la panne qui finissait à ce contrôle manquent à l'historique.
 
 Si le jeton fuit : console Upstash, **REST API**, **Reset** du jeton, puis remplace `UPSTASH_REDIS_REST_TOKEN`.
 

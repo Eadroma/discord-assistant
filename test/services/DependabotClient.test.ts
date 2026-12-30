@@ -145,9 +145,32 @@ describe('DependabotRestClient', () => {
     const repoCalls = urls.filter((u) => u.includes('/user/repos'));
     expect(repoCalls).toHaveLength(MAX_PAGES);
     expect(repoCalls.at(-1)).toBe(`${REPOS}&page=${String(MAX_PAGES)}`);
-    // La liste des dépôts, puis chacune des 10 listes d'alertes (qui renvoient aussi rel="next").
+    // Seule la liste des dépôts est coupée : le Link des listes d'alertes vise un autre chemin.
     expect(scan.repos).toBe(MAX_PAGES);
-    expect(scan.truncated).toBeGreaterThanOrEqual(1);
+    expect(scan.truncated).toBe(1);
+  });
+
+  it.each([
+    ['une page de plus : liste coupée, alertes lues gardées', true, 1],
+    ['pas de suite : liste complète', false, 0],
+  ])(`${String(MAX_PAGES)} pages d'alertes, %s`, async (_case, more, truncated) => {
+    let page = 0;
+    const fetch: FetchLike = (url) => {
+      if (url === REPOS) return Promise.resolve(Response.json([repo('octo', 'a')]));
+      page++;
+      const next = `<${alertsUrl('octo/a')}&page=${String(page + 1)}>; rel="next"`;
+      return Promise.resolve(
+        Response.json([alert(page)], {
+          headers: page < MAX_PAGES || more ? { link: next } : {},
+        }),
+      );
+    };
+    const scan = await new DependabotRestClient({ token: TOKEN, fetch }).listOpenAlerts();
+    expect(page).toBe(MAX_PAGES);
+    expect(scan.truncated).toBe(truncated);
+    expect(scan.alerts.map((a) => a.number)).toEqual(
+      Array.from({ length: MAX_PAGES }, (_, i) => i + 1),
+    );
   });
 
   it("truncated vaut 0 quand la dernière page n'a pas de suite", async () => {

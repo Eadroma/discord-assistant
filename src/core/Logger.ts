@@ -69,21 +69,23 @@ export class ConsoleLogger implements Logger {
   }
 }
 
+/** Code numérique que discord.js ajoute au nom de ses erreurs d'API. */
+const CODE_SUFFIX = /\[\d{1,6}\]$/;
+
 /**
  * Décrit une erreur inconnue en une chaîne courte : son nom, suivi de son code s'il existe
  * (`TypeError`, `Error [ECONNRESET]`). Jamais le message ni l'objet : le message d'une erreur
  * réseau ou d'API peut citer la requête, ses en-têtes ou un jeton. Une valeur qui n'est pas une
  * `Error` (chaîne comprise) donne `erreur non standard`, avec son code s'il existe. Le nom et le
  * code passent le même contrôle (voir `isSafeCode`) : un nom refusé devient `Error`, un code
- * refusé est omis.
+ * refusé est omis. Le suffixe `[n]` du nom est retiré (`DiscordAPIError[50007]`) : le code le dit déjà.
  */
 export function describeError(error: unknown): string {
-  const name =
-    error instanceof Error
-      ? isSafeCode(error.name)
-        ? error.name
-        : 'Error'
-      : 'erreur non standard';
+  let name = 'erreur non standard';
+  if (error instanceof Error) {
+    const bare = error.name.replace(CODE_SUFFIX, '');
+    name = isSafeCode(bare) ? bare : 'Error';
+  }
   const code = errorCode(error);
   return code === undefined ? name : `${name} [${code}]`;
 }

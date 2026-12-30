@@ -1,5 +1,6 @@
 import type { Logger } from '../core/Logger.js';
 import { GitHubError, GitHubHttp, type FetchLike } from './GitHubHttp.js';
+import { GITHUB_URL, REPO } from './githubPatterns.js';
 
 export { GitHubError, type FetchLike } from './GitHubHttp.js';
 
@@ -79,8 +80,6 @@ const MAX_PAGES = 3;
 /** Plafond d'appels d'enrichissement par récap (compare pour les pushes, pulls pour les PR). */
 export const MAX_ENRICHED = 10;
 const MESSAGES_PER_PUSH = 3;
-/** `propriétaire/nom` ; les segments `.` et `..` sont refusés (ils changeraient le chemin de l'URL). */
-const REPO = /^(?!\.\.?\/)[A-Za-z0-9_.-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const NULL_SHA = /^0+$/;
 
@@ -311,9 +310,9 @@ function parseKnownEvent(raw: Record<string, unknown>, createdAt: Date): GitHubE
   }
 }
 
-/** Garde un lien seulement s'il pointe vers github.com en https. */
+/** Garde un lien seulement s'il passe {@link GITHUB_URL} (github.com, https, caractères sûrs). */
 function githubUrl(url: string | undefined): string | undefined {
-  return url?.startsWith('https://github.com/') ? url : undefined;
+  return url !== undefined && GITHUB_URL.test(url) ? url : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
