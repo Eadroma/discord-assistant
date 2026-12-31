@@ -115,6 +115,12 @@ describe('changelog-check.sh', () => {
     expectSuccess(`## Changelog\n${'a'.repeat(300)}\n\n${line}\n`);
   });
 
+  it('une ligne de références ne remplit pas la section et ne compte pas dans la longueur', () => {
+    expectFailure('## Changelog\nCloses #86\n', EMPTY);
+    expectSuccess(`## Changelog\n${'a'.repeat(300)}\nFixes #12, #13\n`);
+    expectFailure(`## Changelog\n${'a'.repeat(300)}\nVoir #12`, TOO_LONG);
+  });
+
   it('accepte 300 caractères, accents compris, sans compter le reste du corps', () => {
     const other = 'x'.repeat(400);
     expectSuccess(
