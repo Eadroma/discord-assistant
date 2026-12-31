@@ -15,3 +15,5 @@ Ce qui change à l’usage du bot, au format [Keep a Changelog](https://keepacha
 - Le fichier CHANGELOG.md liste maintenant ce qui change à l'usage du bot. Il se remplit tout seul après chaque fusion, avec la phrase écrite dans la PR. ([#88](https://github.com/Eadroma/discord-assistant/pull/88))
 
 ### Corrigé
+
+- Le journal des changements et le récap du soir ne recopient plus les lignes « Closes #N » des PR. ([#102](https://github.com/Eadroma/discord-assistant/pull/102))
