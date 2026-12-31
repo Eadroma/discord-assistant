@@ -30,7 +30,7 @@ Gateway     │ planifie les tâches des modules via Scheduler · isole leurs er
 | DependabotAlerts | DependabotClient, StateStore | DM |
 | SiteMonitor | StatusClient, SiteProber, StateStore, DailyCounters | DM |
 | ServiceIncidents | StatusPageClient, StateStore | DM |
-| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore, DailyAlerts | ChannelMessenger (salon d'alertes privé) : un encadré par jour, une notification par workflow de `main` qui passe au rouge |
+| CiPrAlerts | PullRequestClient, GitHubHttp, StateStore, DailyAlerts | ChannelMessenger (salon d'alertes privé) : un encadré par jour, une notification par dépôt et par passage, qui nomme les workflows de `main` passés au rouge |
 | PendingPrs (`/pr`) | PullRequestClient | réponse éphémère |
 | AgentsWeeklyReport | PullRequestClient | DM |
 | WeeklyReport | DailyCounters | DM |
