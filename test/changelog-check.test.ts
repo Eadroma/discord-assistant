@@ -117,6 +117,7 @@ describe('changelog-check.sh', () => {
 
   it('une ligne de références ne remplit pas la section et ne compte pas dans la longueur', () => {
     expectFailure('## Changelog\nCloses #86\n', EMPTY);
+    expectFailure('## Changelog\nCloses #1\n- Closes #2\nFixes #3, #4, #5.\n', EMPTY);
     expectSuccess(`## Changelog\n${'a'.repeat(300)}\nFixes #12, #13\n`);
     expectFailure(`## Changelog\n${'a'.repeat(300)}\nVoir #12`, TOO_LONG);
   });

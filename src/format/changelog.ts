@@ -1,12 +1,12 @@
 /** Lignes d'attribution, souvent en fin de description : elles ne remplissent pas la section. */
 const ATTRIBUTION = /^(?:🤖 Generated with|[Cc]o-[Aa]uthored-[Bb]y:)/u;
 /**
- * Ligne entière faite de références de ticket (« Closes #1 », « Fixes #2, #3 »), lue par GitHub pour
+ * Ligne entière faite de références de ticket (« Closes #1 », « - Fixes #2, #3. »), lue par GitHub pour
  * fermer les tickets. Même motif que `REFS` dans `changelog-check.sh`.
  */
 const REF = '([a-z0-9_.-]+/[a-z0-9_.-]+)?#[0-9]+';
 const WORD = '(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?):?[ \\t]+';
-const REFS = new RegExp(`^${WORD}${REF}([ \\t,]+(${WORD})?${REF})*[ \\t,]*$`, 'i');
+const REFS = new RegExp(`^([-*+][ \\t]+)?${WORD}${REF}([ \\t,]+(${WORD})?${REF})*[ \\t,.;]*$`, 'i');
 /** Titre de niveau 2 : 3 espaces au plus devant, comme en Markdown (à 4, c'est un bloc de code). */
 const HEADING = /^ {0,3}## /;
 const CHANGELOG = /^ {0,3}## [ \t]*changelog[ \t]*\r?$/i;
