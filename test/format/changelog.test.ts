@@ -94,6 +94,36 @@ describe('extractChangelog : même règle que changelog-check.sh', () => {
     expectChangelog(`## Changelog\nLe bot répond.\n\n${line}\n`, 'Le bot répond.');
   });
 
+  // Mêmes cas que .github/scripts/changelog-update_test.sh.
+  it.each([
+    'Closes #86',
+    'closed #86',
+    'FIXES: #12',
+    'Fix #12, #13',
+    'Resolves #1, closes #2',
+    'Refs #3 #4,',
+    'Closes Eadroma/autre#4',
+  ])('ignore une ligne de références : %s', (line) => {
+    expectChangelog(`## Changelog\n${line}\n`, undefined);
+    expectChangelog(`## Changelog\r\nLe bot répond.\r\n  ${line}  \r\n`, 'Le bot répond.');
+    expectChangelog(`## Changelog\n${line}\nLe bot répond.`, 'Le bot répond.');
+    const none = extractChangelog(`## Changelog\nAucun changement visible.\n${line}`);
+    expect(isNoVisibleChange(none ?? '')).toBe(true);
+  });
+
+  it.each([
+    'Corrige le bug #12 du récap.',
+    'Closes #86 et le reste.',
+    'Fixes 12',
+    '#12',
+    'Suite de #12',
+    'Closes #12a',
+    'Closes\u00a0#12',
+    'Prefix #12',
+  ])('garde une ligne qui dit autre chose : %s', (line) => {
+    expectChangelog(`## Changelog\n${line}`, line);
+  });
+
   it('compte les mêmes caractères que le contrôle CI, à la limite et au-delà', () => {
     const other = 'x'.repeat(400);
     const wrap = (text: string): string =>

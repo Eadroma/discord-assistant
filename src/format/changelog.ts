@@ -1,5 +1,12 @@
 /** Lignes d'attribution, souvent en fin de description : elles ne remplissent pas la section. */
 const ATTRIBUTION = /^(?:🤖 Generated with|[Cc]o-[Aa]uthored-[Bb]y:)/u;
+/**
+ * Ligne entière faite de références de ticket (« Closes #1 », « Fixes #2, #3 »), lue par GitHub pour
+ * fermer les tickets. Même motif que `REFS` dans `changelog-check.sh`.
+ */
+const REF = '([a-z0-9_.-]+/[a-z0-9_.-]+)?#[0-9]+';
+const WORD = '(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?):?[ \\t]+';
+const REFS = new RegExp(`^${WORD}${REF}([ \\t,]+(${WORD})?${REF})*[ \\t,]*$`, 'i');
 /** Titre de niveau 2 : 3 espaces au plus devant, comme en Markdown (à 4, c'est un bloc de code). */
 const HEADING = /^ {0,3}## /;
 const CHANGELOG = /^ {0,3}## [ \t]*changelog[ \t]*\r?$/i;
@@ -8,8 +15,8 @@ const CLOSE = '-->';
 
 /**
  * Texte de la section `## Changelog` (casse et espaces autour ignorés) d'une description de PR,
- * jusqu'au `## ` suivant, sans commentaires HTML ni lignes d'attribution ; `undefined` si elle est
- * absente ou vide.
+ * jusqu'au `## ` suivant, sans commentaires HTML, lignes d'attribution ni lignes de références de
+ * ticket ; `undefined` si elle est absente ou vide.
  * Même règle que `.github/scripts/changelog-check.sh` (contrôle CI) : `test/format/changelog.test.ts`
  * compare les deux. Seule source côté TypeScript. Texte de tiers : à échapper avant affichage.
  */
@@ -44,7 +51,7 @@ export function extractChangelog(body: string): string | undefined {
       continue;
     }
     const text = line.trim();
-    if (inSection && text !== '' && !ATTRIBUTION.test(text)) kept.push(text);
+    if (inSection && text !== '' && !ATTRIBUTION.test(text) && !REFS.test(text)) kept.push(text);
   }
 
   const text = kept.join('\n');
