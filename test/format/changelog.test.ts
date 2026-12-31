@@ -103,6 +103,12 @@ describe('extractChangelog : même règle que changelog-check.sh', () => {
     'Resolves #1, closes #2',
     'Refs #3 #4,',
     'Closes Eadroma/autre#4',
+    'Fixes #1, #2, #3',
+    'Closes #12.',
+    'Closes #12 ;',
+    '- Closes #12',
+    '* Fixes #1, #2.',
+    '+\tRefs #3',
   ])('ignore une ligne de références : %s', (line) => {
     expectChangelog(`## Changelog\n${line}\n`, undefined);
     expectChangelog(`## Changelog\r\nLe bot répond.\r\n  ${line}  \r\n`, 'Le bot répond.');
@@ -120,6 +126,13 @@ describe('extractChangelog : même règle que changelog-check.sh', () => {
     'Closes #12a',
     'Closes\u00a0#12',
     'Prefix #12',
+    'Closes ＃1',
+    'Le récap se répare seul (#12)',
+    'Le récap se répare seul. Closes #12',
+    '- Corrige le bug #12.',
+    '- #12',
+    '-Closes #12',
+    'Closes #1. Closes #2',
   ])('garde une ligne qui dit autre chose : %s', (line) => {
     expectChangelog(`## Changelog\n${line}`, line);
   });
